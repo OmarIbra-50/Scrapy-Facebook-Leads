@@ -2,6 +2,7 @@ import os
 import sys
 import io
 import json
+import math
 import time
 import random
 import re
@@ -15,13 +16,13 @@ import threading
 import subprocess
 import webbrowser
 import unicodedata
-from datetime import datetime
+from datetime import datetime, timedelta
 from urllib.parse import quote, urlparse, parse_qs, unquote
 
 import numpy as np
 import requests
 import customtkinter as ctk
-from tkinter import ttk, messagebox
+from tkinter import ttk, messagebox, Canvas
 from selenium import webdriver
 from selenium.webdriver.common.by import By
 from selenium.webdriver.common.keys import Keys
@@ -81,7 +82,8 @@ def normalizar_texto(texto: str) -> str:
     return t.lower().strip()
 
 
-# CLASIFICACIÓN AUTOMÁTICA POR CATEGORÍA
+
+#CLASIFICACIÓN AUTOMÁTICA POR CATEGORÍA
 CATEGORIAS_REGLAS = [
     ("Empleo", [
         "empleo", "empleos", "trabajo", "vacante", "vacantes", "contratando",
@@ -159,10 +161,12 @@ def clasificar_categoria(texto: str) -> str:
 def cargar_config():
     data = {
         "plantillas": dict(PLANTILLAS_DEFECTO),
-        "max_minutos": 20,
+        "max_minutos": 0,
         "pausa_larga_cada": 5,
         "pausa_larga_min": 15,
         "pausa_larga_max": 35,
+        "usar_ia_mensaje": True,
+        "ia_api_key": "",
     }
     if os.path.exists(CONFIG_PATH):
         try:
@@ -170,7 +174,7 @@ def cargar_config():
                 saved = json.load(f)
             if isinstance(saved, dict):
                 data["plantillas"].update(saved.get("plantillas", {}))
-                for k in ("max_minutos", "pausa_larga_cada", "pausa_larga_min", "pausa_larga_max"):
+                for k in ("max_minutos", "pausa_larga_cada", "pausa_larga_min", "pausa_larga_max", "usar_ia_mensaje", "ia_api_key"):
                     if k in saved:
                         data[k] = saved[k]
         except Exception:
@@ -193,6 +197,7 @@ def cargar_cuentas():
             "nombre": "Cuenta Ibrahim",
             "port": 9222,
             "profile_dir": "EdgeProfile_Cuenta1",
+            "proxy": "",
             "keywords": ["Ventas", "Compras", "Servicios", "Rentas", "Empleos"],
             "locations": ["Merida", "Cancun", "CDMX"],
             "termino": "WhatsApp",
@@ -207,6 +212,7 @@ def cargar_cuentas():
             "nombre": "Cuenta 2",
             "port": 9223,
             "profile_dir": "EdgeProfile_Cuenta2",
+            "proxy": "",
             "keywords": ["Ropa", "Comida", "Mascotas", "Autos", "Salud"],
             "locations": ["Monterrey", "Puebla", "Guadalajara"],
             "termino": "WhatsApp",
@@ -221,6 +227,7 @@ def cargar_cuentas():
             "nombre": "Cuenta 3",
             "port": 9224,
             "profile_dir": "EdgeProfile_Cuenta3",
+            "proxy": "",
             "keywords": ["Ofertas", "Empleo", "Cursos", "Eventos", "Reparaciones"],
             "locations": ["Tijuana", "Leon", "Queretaro"],
             "termino": "WhatsApp",
@@ -236,6 +243,8 @@ def cargar_cuentas():
             with open(CUENTAS_PATH, "r", encoding="utf-8") as f:
                 data = json.load(f)
             if isinstance(data, list) and data:
+                for c in data:
+                    c.setdefault("proxy", "")
                 return data
         except Exception:
             pass
@@ -250,7 +259,60 @@ def guardar_cuentas(cuentas):
         pass
 
 
-#NORMALIZACIÓN, TELÉFONOS Y VALIDACIÓN WHATSAPP
+
+#NORMALIZACIÓN, FILTRO DE BASURA Y TELÉFONOS
+CONTEXTO_CONTACTO_PALABRAS = (
+    "whats", "whatsapp", "wsp", "wa.me", "telefono", "teléfono", "tel", "cel",
+    "celular", "llama", "llamar", "pedido", "pedidos", "informes", "información",
+    "informacion", "contacto", "cita", "citas", "reserva", "orden", "encargo",
+    "más info", "mas info", "contáctanos", "contactanos", "escríbeme", "escribeme",
+    "manda mensaje", "inbox", "domicilio"
+)
+
+PREFIJOS_MX_VALIDOS = {
+    "55", "33", "81", "99", "98", "96", "95", "94", "93", "92", "91", "89",
+    "87", "86", "84", "83", "82", "79", "78", "77", "76", "75", "74", "73",
+    "72", "71", "69", "68", "67", "66", "64", "62", "61", "59", "56", "52",
+    "49", "48", "47", "46", "45", "44", "43", "42", "41", "39", "38", "37",
+    "35", "34", "32", "31", "29", "28", "27", "26", "24", "23", "22", "21"
+}
+
+
+def es_telefono_basura(tel10: str, contexto: str = "", es_ocr: bool = False) -> bool:
+    if not tel10 or len(tel10) != 10 or not tel10.isdigit():
+        return True
+    if len(set(tel10)) <= 3:
+        return True
+    if tel10 in ("0000000000", "1111111111", "1234567890", "0123456789"):
+        return True
+
+    ctx = normalizar_texto(contexto)
+    if re.search(r'\b(c\.?p\.?|codigo postal)\s*:?\s*' + tel10, ctx):
+        return True
+    if re.search(r'\b(19[5-9]\d|20[0-2]\d)\b', tel10) and re.search(r'\b(año|ano|desde|desde el|vigencia)\b', ctx):
+        return True
+    if any(k in ctx for k in ["clabe", "cuenta bancaria", "tarjeta", "bbva", "banorte", "santander", "spei", "transferencia"]):
+        if len(re.findall(r'\d', ctx)) > 12:
+            return True
+
+    prefijo = tel10[:2]
+    hay_contexto = any(p in ctx for p in CONTEXTO_CONTACTO_PALABRAS)
+
+    if es_ocr:
+        if prefijo not in PREFIJOS_MX_VALIDOS and not hay_contexto:
+            return True
+        if not hay_contexto and prefijo.startswith(("19", "20")):
+            return True
+        if not hay_contexto:
+            if "$" in ctx or "pesos" in ctx or "precio" in ctx:
+                return True
+    else:
+        if not hay_contexto and any(k in ctx for k in ["$", "pesos", "precio", "mxn"]) and prefijo not in PREFIJOS_MX_VALIDOS:
+            return True
+
+    return False
+
+
 def limpiar_link_wa(url: str) -> str:
     if not url:
         return ""
@@ -321,7 +383,7 @@ def extraer_telefono_de_link(url: str):
     return None
 
 
-def extraer_telefonos_de_texto(texto: str):
+def extraer_telefonos_de_texto(texto: str, es_ocr: bool = False):
     encontrados = set()
     if not texto:
         return encontrados
@@ -330,13 +392,21 @@ def extraer_telefonos_de_texto(texto: str):
     texto_norm = re.sub(r'[ \t]+', ' ', texto_norm)
     texto_norm = re.sub(r'\n+', ' ', texto_norm)
 
+    def agregar(tel_candidate, contexto_local):
+        tel = normalizar_telefono(tel_candidate)
+        if not tel:
+            return
+        if es_telefono_basura(tel, contexto_local, es_ocr=es_ocr):
+            return
+        encontrados.add(tel)
+
     p334 = re.compile(
         r'(?<!\d)(?:\+?52[\s\-\.]*)?(?:1[\s\-\.]*)?\(?(\d{3})\)?[\s\-\.]*(\d{3})[\s\-\.]*(\d{4})(?!\d)'
     )
     for m in p334.finditer(texto_norm):
-        tel = normalizar_telefono("".join(m.groups()))
-        if tel:
-            encontrados.add(tel)
+        start = max(0, m.start() - 60)
+        end = min(len(texto_norm), m.end() + 60)
+        agregar("".join(m.groups()), texto_norm[start:end])
 
     p244 = re.compile(
         r'(?<!\d)(?:\+?52[\s\-\.]*)?(?:1[\s\-\.]*)?\(?(\d{2})\)?[\s\-\.]*(\d{4})[\s\-\.]*(\d{4})(?!\d)'
@@ -345,15 +415,15 @@ def extraer_telefonos_de_texto(texto: str):
         d1, d2, d3 = m.groups()
         if d2.startswith("20") and d3.startswith("20"):
             continue
-        tel = normalizar_telefono(d1 + d2 + d3)
-        if tel:
-            encontrados.add(tel)
+        start = max(0, m.start() - 60)
+        end = min(len(texto_norm), m.end() + 60)
+        agregar(d1 + d2 + d3, texto_norm[start:end])
 
     p10 = re.compile(r'(?<!\d)(?:\+?52)?(\d{10})(?!\d)')
     for m in p10.finditer(texto_norm):
-        tel = normalizar_telefono(m.group(1))
-        if tel:
-            encontrados.add(tel)
+        start = max(0, m.start() - 60)
+        end = min(len(texto_norm), m.end() + 60)
+        agregar(m.group(1), texto_norm[start:end])
 
     return encontrados
 
@@ -394,7 +464,7 @@ def ocr_a_imagen_pil(pil_img: Image.Image, log_err=None) -> str:
         return ""
 
 
-def validar_link_whatsapp(url: str):
+def validar_link_whatsapp(url: str, proxy: str = ""):
     if not url:
         return ("", "")
     url = limpiar_link_wa(url)
@@ -405,10 +475,13 @@ def validar_link_whatsapp(url: str):
             "Chrome/124.0.0.0 Safari/537.36"
         )
     }
+    proxies = {}
+    if proxy:
+        proxies = {"http": proxy, "https": proxy}
     u = url.lower()
     try:
         if "chat.whatsapp.com" in u:
-            r = requests.get(url, headers=headers, timeout=8, allow_redirects=True)
+            r = requests.get(url, headers=headers, timeout=8, allow_redirects=True, proxies=proxies or None)
             text = r.text.lower()
             if r.status_code >= 400 or any(k in text for k in [
                 "revoked", "no longer", "inválido", "invalid", "expirado", "couldn't find"
@@ -425,7 +498,7 @@ def validar_link_whatsapp(url: str):
             return ("✅ Activo", title or "Enlace de grupo válido")
 
         elif "wa.me" in u or "api.whatsapp.com" in u:
-            r = requests.get(url, headers=headers, timeout=8, allow_redirects=True)
+            r = requests.get(url, headers=headers, timeout=8, allow_redirects=True, proxies=proxies or None)
             text = r.text.lower()
             if r.status_code >= 400 or "invalid" in text or "no válido" in text or "not on whatsapp" in text:
                 return ("⚠️ Inválido / No WA", f"HTTP {r.status_code}")
@@ -434,6 +507,54 @@ def validar_link_whatsapp(url: str):
         return ("⚠️ No verificado", "")
     except Exception as e:
         return ("⚠️ No verificado", str(e)[:60])
+
+
+
+#IA OPCIONAL PARA PERSONALIZAR MENSAJES
+def extraer_resumen_contexto(contexto: str, categoria: str) -> str:
+    if not contexto:
+        return categoria
+    limpio = re.sub(r'https?://\S+', '', contexto)
+    limpio = re.sub(r'[\U00010000-\U0010ffff]', '', limpio)
+    limpio = re.sub(r'\s+', ' ', limpio).strip()
+    palabras = [w for w in limpio.split() if len(w) > 2]
+    resumen = " ".join(palabras[:10])
+    return resumen[:80] if resumen else categoria
+
+
+def generar_mensaje_ia(contexto: str, categoria: str, plantilla_base: str, api_key: str = "") -> str:
+    resumen = extraer_resumen_contexto(contexto, categoria)
+
+    if api_key and api_key.strip().startswith("sk-"):
+        try:
+            prompt = (
+                f"Escribe un mensaje corto de WhatsApp (máx 220 caracteres) en español mexicano, "
+                f"amable y natural, para contactar a alguien que publicó esto en Facebook:\n"
+                f"Categoría: {categoria}\nTexto: {contexto[:350]}\n"
+                f"Debe mencionar brevemente de qué trata la publicación y pedir informes."
+            )
+            r = requests.post(
+                "https://api.openai.com/v1/chat/completions",
+                headers={"Authorization": f"Bearer {api_key.strip()}", "Content-Type": "application/json"},
+                json={
+                    "model": "gpt-4o-mini",
+                    "messages": [{"role": "user", "content": prompt}],
+                    "max_tokens": 90,
+                    "temperature": 0.6,
+                },
+                timeout=8,
+            )
+            if r.status_code == 200:
+                data = r.json()
+                msg = data["choices"][0]["message"]["content"].strip().strip('"')
+                if msg:
+                    return msg
+        except Exception:
+            pass
+
+    if resumen and resumen.lower() != normalizar_texto(categoria):
+        return f"Hola 👋 Vi tu publicación sobre «{resumen}» y me interesa mucho. ¿Me compartes más información?"
+    return plantilla_base or "Hola, vi tu publicación en Facebook y me interesa más información."
 
 
 #EVIDENCIAS
@@ -463,7 +584,8 @@ def guardar_evidencia_png(png_bytes: bytes, prefijo="post") -> str:
         return ""
 
 
-#BASE DE DATOS Y EXPORTACIÓN
+#BASE DE DATOS, MÉTRICAS Y EXPORTACIÓN
+
 class Storage:
     def __init__(self):
         os.makedirs(RESULTS_DIR, exist_ok=True)
@@ -525,6 +647,14 @@ class Storage:
                     fecha TEXT
                 )
             """)
+            self.conn.commit()
+
+    def renombrar_cuenta(self, old_nombre: str, new_nombre: str):
+        if not old_nombre or not new_nombre or old_nombre == new_nombre:
+            return
+        with self.lock:
+            cur = self.conn.cursor()
+            cur.execute("UPDATE hallazgos SET cuenta = ? WHERE cuenta = ?", (new_nombre, old_nombre))
             self.conn.commit()
 
     def reclasificar_todo(self):
@@ -745,6 +875,78 @@ class Storage:
                 })
             return resultado
 
+    def obtener_metricas_dashboard(self):
+        with self.lock:
+            cur = self.conn.cursor()
+
+            cur.execute("SELECT COUNT(*) FROM hallazgos")
+            total_registros = cur.fetchone()[0] or 0
+
+            cur.execute("SELECT COUNT(*) FROM grupos_visitados")
+            grupos_visitados = cur.fetchone()[0] or 0
+
+            cur.execute("SELECT COUNT(DISTINCT telefono) FROM hallazgos WHERE telefono != ''")
+            tels_ocr_unicos = cur.fetchone()[0] or 0
+
+            cur.execute("SELECT COUNT(DISTINCT telefono_link) FROM hallazgos WHERE telefono_link != ''")
+            tels_link_unicos = cur.fetchone()[0] or 0
+
+            cur.execute("SELECT COUNT(DISTINCT wa_link) FROM hallazgos WHERE wa_link != ''")
+            links_unicos = cur.fetchone()[0] or 0
+
+            cur.execute("""
+                SELECT
+                    SUM(CASE WHEN estado_link LIKE '✅%' THEN 1 ELSE 0 END),
+                    SUM(CASE WHEN estado_link LIKE '❌%' OR estado_link LIKE '⚠️%' THEN 1 ELSE 0 END),
+                    SUM(CASE WHEN estado_link = '' OR estado_link IS NULL THEN 1 ELSE 0 END)
+                FROM hallazgos
+                WHERE wa_link != '' OR wa_link_telefono != ''
+            """)
+            row_est = cur.fetchone() or (0, 0, 0)
+            links_activos = row_est[0] or 0
+            links_expirados = row_est[1] or 0
+            links_sin_verificar = row_est[2] or 0
+
+            cur.execute("SELECT COALESCE(NULLIF(cuenta,''),'Sin cuenta'), COUNT(*) FROM hallazgos GROUP BY 1 ORDER BY 2 DESC")
+            por_cuenta = cur.fetchall()
+
+            cur.execute("SELECT COALESCE(NULLIF(ubicacion,''),'Sin ubicación'), COUNT(*) FROM hallazgos GROUP BY 1 ORDER BY 2 DESC LIMIT 12")
+            por_ciudad = cur.fetchall()
+
+            cur.execute("SELECT COALESCE(NULLIF(categoria,''),'General'), COUNT(*) FROM hallazgos GROUP BY 1 ORDER BY 2 DESC")
+            por_categoria = cur.fetchall()
+
+            cur.execute("SELECT COALESCE(NULLIF(origen,''),'Otro'), COUNT(*) FROM hallazgos GROUP BY 1 ORDER BY 2 DESC")
+            por_origen = cur.fetchall()
+
+            cur.execute("""
+                SELECT grupo_nombre, MAX(cuenta), MAX(miembros), COUNT(*) as total,
+                       SUM(CASE WHEN estado_link LIKE '✅%' THEN 1 ELSE 0 END) as activos,
+                       SUM(CASE WHEN estado_link LIKE '❌%' THEN 1 ELSE 0 END) as expirados
+                FROM hallazgos
+                WHERE grupo_nombre != ''
+                GROUP BY grupo_nombre
+                ORDER BY total DESC
+                LIMIT 15
+            """)
+            top_grupos = cur.fetchall()
+
+            return {
+                "total_registros": total_registros,
+                "grupos_visitados": grupos_visitados,
+                "tels_ocr_unicos": tels_ocr_unicos,
+                "tels_link_unicos": tels_link_unicos,
+                "links_unicos": links_unicos,
+                "links_activos": links_activos,
+                "links_expirados": links_expirados,
+                "links_sin_verificar": links_sin_verificar,
+                "por_cuenta": por_cuenta,
+                "por_ciudad": por_ciudad,
+                "por_categoria": por_categoria,
+                "por_origen": por_origen,
+                "top_grupos": top_grupos,
+            }
+
     def exportar(self):
         with self.lock:
             cur = self.conn.cursor()
@@ -922,12 +1124,12 @@ def encontrar_edge_exe():
     return ""
 
 
-#SCRAPER DE FACEBOOK (UNA INSTANCIA POR CUENTA/HILO)
+#SCRAPER DE FACEBOOK UNA INSTANCIA POR CUENTA/HILO
 class FacebookScraper:
     def __init__(self, account_id, account_name, log_cb, result_cb, status_cb, alert_cb,
                  stop_event, pause_event, storage, debug_address="127.0.0.1:9222",
-                 validar_links=True, auto_pausa_bloqueo=True,
-                 max_minutos=20, pausa_larga_cada=5, pausa_larga_min=15, pausa_larga_max=35):
+                 proxy="", validar_links=True, auto_pausa_bloqueo=True,
+                 max_minutos=0, pausa_larga_cada=5, pausa_larga_min=15, pausa_larga_max=35):
         self.account_id = account_id
         self.account_name = account_name
         self.log = log_cb
@@ -938,6 +1140,7 @@ class FacebookScraper:
         self.pause_event = pause_event
         self.storage = storage
         self.debug_address = debug_address
+        self.proxy = proxy or ""
         self.validar_links = validar_links
         self.auto_pausa_bloqueo = auto_pausa_bloqueo
 
@@ -953,6 +1156,8 @@ class FacebookScraper:
 
         self.driver = None
         self.session = requests.Session()
+        if self.proxy:
+            self.session.proxies = {"http": self.proxy, "https": self.proxy}
         self._ocr_vistos = set()
 
     def _check_control(self):
@@ -964,7 +1169,7 @@ class FacebookScraper:
                     f"\n⏱️ [{self.account_name}] Límite de sesión ({self.max_minutos} min) alcanzado. "
                     "Se guardará el grupo actual y luego se detendrá."
                 )
-                self.on_status("⏱️ Límite de sesión alcanzado (terminando grupo actual)...")
+                self.on_status("⏱️ Límite alcanzado (terminando grupo actual)...")
 
         while self.pause_event.is_set():
             if self.stop_event.is_set():
@@ -1028,13 +1233,15 @@ class FacebookScraper:
         return ""
 
     def _manejar_bloqueo(self, motivo):
-        self.log(f"      🚨 [{self.account_name}] BLOQUEO/ALERTA: {motivo}")
+        self.log(f"      🚨 [{self.account_name}] RESTRICCIÓN/BLOQUEO: {motivo}")
         if self.auto_pausa_bloqueo:
             self.pause_event.set()
-            self.log("      ⏸️ Proceso pausado automáticamente por seguridad.")
+            self.log("      ⏸️ Solo esta cuenta fue PAUSADA automáticamente. Las demás continúan.")
+            self.on_status("🚨 Restringida / Pausada (aislada)")
         self.on_alert(
-            f"Bloqueo en {self.account_name}",
-            f"Motivo: {motivo}\n\nRevisa la ventana de Edge de esta cuenta y luego presiona 'Reanudar'."
+            f"Restricción en {self.account_name}",
+            f"Motivo: {motivo}\n\nEsta cuenta fue pausada automáticamente sin detener las demás.\n"
+            "Revisa la ventana de Edge de esta cuenta y presiona 'Reanudar' cuando esté resuelto."
         )
 
     def _respaldar_cookies(self):
@@ -1259,13 +1466,13 @@ class FacebookScraper:
                 if texto_ocr:
                     preview = texto_ocr.replace("\n", " | ")[:250]
                     self.log(f"         🔤 Texto OCR: {preview[:160]}")
-                    tels = extraer_telefonos_de_texto(texto_ocr)
+                    tels = extraer_telefonos_de_texto(texto_ocr, es_ocr=True)
                     if tels:
                         ev_path = guardar_evidencia_imagen(pil_img, prefijo="ocr")
                         for t in tels:
                             if t not in telefonos_info:
                                 telefonos_info[t] = {"contexto": preview, "evidencia": ev_path}
-                                self.log(f"         📞 [OCR] Teléfono: {formatear_telefono(t)}")
+                                self.log(f"         📞 [OCR] Teléfono válido: {formatear_telefono(t)}")
             except Exception as e:
                 self.log(f"      ⚠️ Error OCR imagen {idx}: {e}")
                 continue
@@ -1370,7 +1577,7 @@ class FacebookScraper:
             try:
                 txt = (art.text or "").strip()
                 snippet = txt[:220].replace("\n", " ")
-                tels_texto = extraer_telefonos_de_texto(txt)
+                tels_texto = extraer_telefonos_de_texto(txt, es_ocr=False)
                 links_encontrados_art = []
 
                 for a in art.find_elements(By.XPATH, ".//a[@href]"):
@@ -1428,7 +1635,7 @@ class FacebookScraper:
     def _validar_link_si_aplica(self, url):
         if not self.validar_links or not url:
             return "", ""
-        estado, info = validar_link_whatsapp(url)
+        estado, info = validar_link_whatsapp(url, proxy=self.proxy)
         if estado:
             self.log(f"         🔎 Validación WA: {estado} ({info})")
         return estado, info
@@ -1466,7 +1673,7 @@ class FacebookScraper:
                     bloqueo = self._pagina_bloqueada()
                     if bloqueo:
                         self._manejar_bloqueo(bloqueo)
-                        continue
+                        return
 
                     self.activar_grupos_publicos()
                     self._sleep(random.uniform(1.5, 2.5))
@@ -1507,7 +1714,7 @@ class FacebookScraper:
                         bloqueo = self._pagina_bloqueada()
                         if bloqueo:
                             self._manejar_bloqueo(bloqueo)
-                            continue
+                            return
 
                         if not es_url_grupo_valida(self.driver.current_url):
                             self.log(f"     [X] URL no válida: {self.driver.current_url}")
@@ -1535,8 +1742,8 @@ class FacebookScraper:
                         if posts_vistos == 0:
                             self._feed_vacios_consec += 1
                             if self._feed_vacios_consec >= 3:
-                                self._manejar_bloqueo("Feed vacío repetido 3 veces")
-                                self._feed_vacios_consec = 0
+                                self._manejar_bloqueo("Feed vacío repetido 3 veces (posible restricción)")
+                                return
                         else:
                             self._feed_vacios_consec = 0
 
@@ -1671,7 +1878,209 @@ class FacebookScraper:
             self.on_status("❌ Error.")
 
 
-#PESTAÑA DE CUENTA (UI CON FILTROS RESTAURADOS)
+
+#PANEL DE DASHBOARD DE MÉTRICAS
+class DashboardPanel(ctk.CTkScrollableFrame):
+    def __init__(self, master, app):
+        super().__init__(master, label_text="📊 Dashboard de Métricas y Rendimiento")
+        self.app = app
+        self.grid_columnconfigure((0, 1), weight=1)
+
+        top_bar = ctk.CTkFrame(self)
+        top_bar.grid(row=0, column=0, columnspan=2, sticky="ew", padx=8, pady=(4, 8))
+        ctk.CTkLabel(top_bar, text="Resumen global de prospección", font=ctk.CTkFont(size=16, weight="bold")).pack(side="left", padx=10, pady=6)
+        ctk.CTkButton(top_bar, text="🔄 Actualizar métricas", command=self.actualizar, width=170).pack(side="right", padx=10, pady=6)
+
+        self.kpi_frame = ctk.CTkFrame(self)
+        self.kpi_frame.grid(row=1, column=0, columnspan=2, sticky="ew", padx=8, pady=4)
+        for i in range(6):
+            self.kpi_frame.grid_columnconfigure(i, weight=1)
+
+        self.kpi_labels = {}
+        kpis = [
+            ("total_registros", "Total Hallazgos", "#2563eb"),
+            ("tels_ocr_unicos", "Tels OCR Únicos", "#7c3aed"),
+            ("tels_link_unicos", "Tels Link/Texto", "#0891b2"),
+            ("links_activos", "Links WA Activos", "#16a34a"),
+            ("links_expirados", "Links Expirados", "#dc2626"),
+            ("grupos_visitados", "Grupos Visitados", "#d97706"),
+        ]
+        for idx, (key, titulo, color) in enumerate(kpis):
+            card = ctk.CTkFrame(self.kpi_frame, fg_color="#232533", corner_radius=10)
+            card.grid(row=0, column=idx, sticky="ew", padx=4, pady=4)
+            ctk.CTkLabel(card, text=titulo, font=ctk.CTkFont(size=11), text_color="#a0aec0").pack(padx=6, pady=(6, 0))
+            val_lbl = ctk.CTkLabel(card, text="0", font=ctk.CTkFont(size=22, weight="bold"), text_color=color)
+            val_lbl.pack(padx=6, pady=(0, 8))
+            self.kpi_labels[key] = val_lbl
+
+        self.frame_cuenta = self._crear_chart_box("Leads por Cuenta", row=2, col=0)
+        self.frame_ciudad = self._crear_chart_box("Leads por Ciudad / Estado", row=2, col=1)
+        self.frame_categoria = self._crear_chart_box("Distribución por Categoría", row=3, col=0)
+        self.frame_estado = self._crear_chart_box("Estado de Links WhatsApp & Origen", row=3, col=1)
+
+        frame_tabla = ctk.CTkFrame(self)
+        frame_tabla.grid(row=4, column=0, columnspan=2, sticky="ew", padx=8, pady=10)
+        ctk.CTkLabel(frame_tabla, text="🏆 Efectividad por Grupo (Top 15)", font=ctk.CTkFont(size=14, weight="bold")).pack(anchor="w", padx=10, pady=(8, 4))
+
+        style = ttk.Style()
+        style.theme_use("clam")
+        style.configure("Dash.Treeview", background="#2b2b2b", foreground="white", fieldbackground="#2b2b2b", rowheight=26)
+        style.configure("Dash.Treeview.Heading", background="#1f4e78", foreground="white", font=("Segoe UI", 10, "bold"))
+
+        cols = ("grupo", "cuenta", "miembros", "total", "activos", "expirados", "tasa")
+        self.tree_grupos = ttk.Treeview(frame_tabla, columns=cols, show="headings", style="Dash.Treeview", height=10)
+        for c, t, w in [
+            ("grupo", "Grupo", 280), ("cuenta", "Cuenta", 140), ("miembros", "Miembros", 100),
+            ("total", "Hallazgos", 90), ("activos", "Links Activos", 100),
+            ("expirados", "Expirados", 90), ("tasa", "Tasa Éxito", 95)
+        ]:
+            self.tree_grupos.heading(c, text=t)
+            self.tree_grupos.column(c, width=w, anchor="center" if c != "grupo" else "w")
+        self.tree_grupos.pack(fill="x", padx=10, pady=(0, 10))
+
+        self.actualizar()
+
+    def _crear_chart_box(self, titulo, row, col):
+        box = ctk.CTkFrame(self, fg_color="#1e1e2e", corner_radius=10)
+        box.grid(row=row, column=col, sticky="nsew", padx=8, pady=6)
+        ctk.CTkLabel(box, text=titulo, font=ctk.CTkFont(size=13, weight="bold")).pack(anchor="w", padx=10, pady=(8, 2))
+        canvas = Canvas(box, height=210, bg="#1e1e2e", highlightthickness=0)
+        canvas.pack(fill="both", expand=True, padx=8, pady=6)
+        canvas.bind("<Configure>", lambda e, c=canvas: self._redibujar_si_guarda(c))
+        return {"box": box, "canvas": canvas, "data": []}
+
+    def _redibujar_si_guarda(self, canvas):
+        for info in (self.frame_cuenta, self.frame_ciudad, self.frame_categoria, self.frame_estado):
+            if info["canvas"] is canvas:
+                self._dibujar_barras(canvas, info["data"])
+                break
+
+    def _dibujar_barras(self, canvas: Canvas, data, horizontal=False):
+        canvas.delete("all")
+        w = max(canvas.winfo_width(), 420)
+        h = max(canvas.winfo_height(), 200)
+        if not data:
+            canvas.create_text(w / 2, h / 2, text="Sin datos aún", fill="#888", font=("Segoe UI", 11))
+            return
+
+        data = data[:8]
+        max_val = max(v for _, v in data) or 1
+        pad_left = 110 if horizontal else 36
+        pad_bottom = 40
+        pad_top = 16
+        pad_right = 16
+        plot_w = w - pad_left - pad_right
+        plot_h = h - pad_top - pad_bottom
+
+        colores = ["#3b82f6", "#22c55e", "#f59e0b", "#ec4899", "#8b5cf6", "#06b6d4", "#ef4444", "#84cc16"]
+
+        if horizontal:
+            bar_h = max(14, int(plot_h / max(len(data), 1)) - 8)
+            for i, (label, val) in enumerate(data):
+                y = pad_top + i * (bar_h + 8)
+                bar_w = int((val / max_val) * plot_w)
+                color = colores[i % len(colores)]
+                canvas.create_text(pad_left - 6, y + bar_h / 2, text=str(label)[:16], anchor="e", fill="#d1d5db", font=("Segoe UI", 9))
+                canvas.create_rectangle(pad_left, y, pad_left + max(bar_w, 2), y + bar_h, fill=color, outline="")
+                canvas.create_text(pad_left + bar_w + 6, y + bar_h / 2, text=str(val), anchor="w", fill="white", font=("Segoe UI", 9, "bold"))
+        else:
+            bar_w = max(18, int(plot_w / max(len(data), 1)) - 10)
+            for i, (label, val) in enumerate(data):
+                x = pad_left + i * (bar_w + 10)
+                bar_h = int((val / max_val) * plot_h)
+                y0 = pad_top + plot_h - bar_h
+                color = colores[i % len(colores)]
+                canvas.create_rectangle(x, y0, x + bar_w, pad_top + plot_h, fill=color, outline="")
+                canvas.create_text(x + bar_w / 2, y0 - 8, text=str(val), fill="white", font=("Segoe UI", 9, "bold"))
+                canvas.create_text(x + bar_w / 2, pad_top + plot_h + 14, text=str(label)[:12], fill="#d1d5db", font=("Segoe UI", 8))
+
+    def _dibujar_estado_y_origen(self, canvas: Canvas, estados, origenes):
+        canvas.delete("all")
+        w = max(canvas.winfo_width(), 420)
+        h = max(canvas.winfo_height(), 200)
+
+        activos = estados.get("activos", 0)
+        expirados = estados.get("expirados", 0)
+        sin_ver = estados.get("sin_verificar", 0)
+        total = activos + expirados + sin_ver or 1
+
+        cx = w * 0.25
+        cy = h / 2
+        r = min(w * 0.18, h * 0.36)
+
+        start = 90.0
+        segmentos = [
+            (activos, "#22c55e", f"Activos: {activos}"),
+            (expirados, "#ef4444", f"Expirados: {expirados}"),
+            (sin_ver, "#f59e0b", f"Sin verif.: {sin_ver}"),
+        ]
+        for val, color, label in segmentos:
+            if val <= 0:
+                continue
+            extent = -360.0 * (val / total)
+            canvas.create_arc(cx - r, cy - r, cx + r, cy + r, start=start, extent=extent, fill=color, outline="#1e1e2e")
+            start += extent
+        canvas.create_oval(cx - r * 0.55, cy - r * 0.55, cx + r * 0.55, cy + r * 0.55, fill="#1e1e2e", outline="")
+        canvas.create_text(cx, cy, text=f"{total}\nlinks", fill="white", font=("Segoe UI", 10, "bold"), justify="center")
+
+        lx = w * 0.48
+        ly = 24
+        for val, color, label in segmentos:
+            canvas.create_rectangle(lx, ly, lx + 12, ly + 12, fill=color, outline="")
+            canvas.create_text(lx + 18, ly + 6, text=label, anchor="w", fill="#e5e7eb", font=("Segoe UI", 9))
+            ly += 22
+
+        ly += 10
+        canvas.create_text(lx, ly, text="Origen de hallazgos:", anchor="w", fill="#93c5fd", font=("Segoe UI", 9, "bold"))
+        ly += 20
+        total_o = sum(v for _, v in origenes) or 1
+        for label, val in origenes[:4]:
+            pct = int((val / total_o) * 100)
+            canvas.create_text(lx, ly, text=f"• {label}: {val} ({pct}%)", anchor="w", fill="#d1d5db", font=("Segoe UI", 9))
+            ly += 18
+
+    def actualizar(self):
+        try:
+            m = self.app.storage.obtener_metricas_dashboard()
+        except Exception:
+            return
+
+        self.kpi_labels["total_registros"].configure(text=str(m["total_registros"]))
+        self.kpi_labels["tels_ocr_unicos"].configure(text=str(m["tels_ocr_unicos"]))
+        self.kpi_labels["tels_link_unicos"].configure(text=str(m["tels_link_unicos"]))
+        self.kpi_labels["links_activos"].configure(text=str(m["links_activos"]))
+        self.kpi_labels["links_expirados"].configure(text=str(m["links_expirados"]))
+        self.kpi_labels["grupos_visitados"].configure(text=str(m["grupos_visitados"]))
+
+        self.frame_cuenta["data"] = m["por_cuenta"]
+        self._dibujar_barras(self.frame_cuenta["canvas"], m["por_cuenta"], horizontal=False)
+
+        self.frame_ciudad["data"] = m["por_ciudad"]
+        self._dibujar_barras(self.frame_ciudad["canvas"], m["por_ciudad"], horizontal=False)
+
+        self.frame_categoria["data"] = m["por_categoria"]
+        self._dibujar_barras(self.frame_categoria["canvas"], m["por_categoria"], horizontal=True)
+
+        self.frame_estado["data"] = m["por_origen"]
+        self._dibujar_estado_y_origen(
+            self.frame_estado["canvas"],
+            {
+                "activos": m["links_activos"],
+                "expirados": m["links_expirados"],
+                "sin_verificar": m["links_sin_verificar"]
+            },
+            m["por_origen"]
+        )
+
+        for item in self.tree_grupos.get_children():
+            self.tree_grupos.delete(item)
+        for grupo, cuenta, miembros, total, activos, expirados in m["top_grupos"]:
+            tasa = f"{int((activos / total) * 100)}%" if total else "0%"
+            self.tree_grupos.insert("", "end", values=(grupo, cuenta or "", miembros or "", total, activos, expirados, tasa))
+
+
+
+#PESTAÑA DE CUENTA CON LA EDICIÓN EN VIVO)
 class AccountPanel(ctk.CTkFrame):
     def __init__(self, master, app, account_data):
         super().__init__(master)
@@ -1679,13 +2088,15 @@ class AccountPanel(ctk.CTkFrame):
         self.account = account_data
         self.account_id = account_data["id"]
         self.hallazgos_mem = []
+        self._editando = False
 
         self.grid_columnconfigure(0, weight=0)
         self.grid_columnconfigure(1, weight=1)
         self.grid_rowconfigure(0, weight=1)
 
-        left = ctk.CTkScrollableFrame(self, width=330, label_text=f"Configuración: {self.account.get('nombre', 'Cuenta')}")
-        left.grid(row=0, column=0, sticky="nsew", padx=(6, 4), pady=6)
+        self.left_frame = ctk.CTkScrollableFrame(self, width=330, label_text=f"Configuración: {self.account.get('nombre', 'Cuenta')}")
+        self.left_frame.grid(row=0, column=0, sticky="nsew", padx=(6, 4), pady=6)
+        left = self.left_frame
 
         ctk.CTkLabel(left, text="Nombre de la cuenta", font=ctk.CTkFont(weight="bold")).pack(anchor="w", padx=6, pady=(4, 2))
         self.ent_nombre = ctk.CTkEntry(left)
@@ -1693,12 +2104,12 @@ class AccountPanel(ctk.CTkFrame):
         self.ent_nombre.insert(0, self.account.get("nombre", "Cuenta"))
 
         ctk.CTkLabel(left, text="Palabras clave (una por línea)", font=ctk.CTkFont(weight="bold")).pack(anchor="w", padx=6, pady=(4, 2))
-        self.txt_keywords = ctk.CTkTextbox(left, height=110)
+        self.txt_keywords = ctk.CTkTextbox(left, height=100)
         self.txt_keywords.pack(fill="x", padx=6, pady=(0, 4))
         self.txt_keywords.insert("1.0", "\n".join(self.account.get("keywords", [])))
 
         ctk.CTkLabel(left, text="Ciudades / Estados (uno por línea)", font=ctk.CTkFont(weight="bold")).pack(anchor="w", padx=6, pady=(4, 2))
-        self.txt_locations = ctk.CTkTextbox(left, height=75)
+        self.txt_locations = ctk.CTkTextbox(left, height=70)
         self.txt_locations.pack(fill="x", padx=6, pady=(0, 4))
         self.txt_locations.insert("1.0", "\n".join(self.account.get("locations", [])))
 
@@ -1733,6 +2144,12 @@ class AccountPanel(ctk.CTkFrame):
         self.ent_port = ctk.CTkEntry(left)
         self.ent_port.pack(fill="x", padx=6, pady=(0, 2))
         self.ent_port.insert(0, str(self.account.get("port", 9222)))
+
+        ctk.CTkLabel(left, text="Proxy opcional (ej. http://ip:puerto)", font=ctk.CTkFont(weight="bold")).pack(anchor="w", padx=6, pady=(4, 2))
+        self.ent_proxy = ctk.CTkEntry(left, placeholder_text="http://user:pass@ip:port")
+        self.ent_proxy.pack(fill="x", padx=6, pady=(0, 2))
+        if self.account.get("proxy"):
+            self.ent_proxy.insert(0, self.account["proxy"])
 
         self.lbl_profile = ctk.CTkLabel(
             left,
@@ -1776,7 +2193,6 @@ class AccountPanel(ctk.CTkFrame):
         self.lbl_status = ctk.CTkLabel(left, text="Listo.", wraplength=290, justify="left")
         self.lbl_status.pack(anchor="w", padx=6, pady=(4, 8))
 
-        #Panel derecho
         right = ctk.CTkFrame(self)
         right.grid(row=0, column=1, sticky="nsew", padx=(4, 6), pady=6)
         right.grid_rowconfigure(0, weight=3)
@@ -1788,7 +2204,6 @@ class AccountPanel(ctk.CTkFrame):
         frame_tabla.grid_rowconfigure(2, weight=1)
         frame_tabla.grid_columnconfigure(0, weight=1)
 
-        #Filtros de esta cuenta
         filtro = ctk.CTkFrame(frame_tabla)
         filtro.grid(row=0, column=0, columnspan=2, sticky="ew", padx=2, pady=(2, 1))
         ctk.CTkLabel(filtro, text="Filtrar categoría:").pack(side="left", padx=(4, 2))
@@ -1806,18 +2221,15 @@ class AccountPanel(ctk.CTkFrame):
         self.ent_buscar.pack(side="left", padx=3)
         self.ent_buscar.bind("<KeyRelease>", lambda e: self._refrescar_tabla())
 
-        ctk.CTkButton(
-            filtro, text="🔄 Historial de cuenta",
-            command=self.cargar_historial,
-            width=150
-        ).pack(side="left", padx=6)
+        ctk.CTkButton(filtro, text="🔄 Historial", command=self.cargar_historial, width=100).pack(side="left", padx=6)
 
         bar = ctk.CTkFrame(frame_tabla)
         bar.grid(row=1, column=0, columnspan=2, sticky="ew", padx=2, pady=(1, 2))
-        ctk.CTkButton(bar, text="🔗 Abrir link", command=lambda: self.app._abrir_link_tree(self.tree), width=105).pack(side="left", padx=2)
-        ctk.CTkButton(bar, text="💬 WhatsApp", command=lambda: self.app._abrir_whatsapp_tree(self.tree), width=120, fg_color="#15803d", hover_color="#166534").pack(side="left", padx=2)
-        ctk.CTkButton(bar, text="🖼️ Evidencia", command=lambda: self.app._ver_evidencia_tree(self.tree), width=105).pack(side="left", padx=2)
-        ctk.CTkButton(bar, text="📋 Copiar link", command=lambda: self.app._copiar_link_tree(self.tree), width=105).pack(side="left", padx=2)
+        ctk.CTkButton(bar, text="🔗 Abrir link", command=lambda: self.app._abrir_link_tree(self.tree), width=100).pack(side="left", padx=2)
+        ctk.CTkButton(bar, text="💬 WhatsApp", command=lambda: self.app._abrir_whatsapp_tree(self.tree), width=105, fg_color="#15803d", hover_color="#166534").pack(side="left", padx=2)
+        ctk.CTkButton(bar, text="✨ WhatsApp IA", command=lambda: self.app._abrir_whatsapp_tree(self.tree, usar_ia=True), width=125, fg_color="#7c3aed", hover_color="#6d28d9").pack(side="left", padx=2)
+        ctk.CTkButton(bar, text="🖼️ Evidencia", command=lambda: self.app._ver_evidencia_tree(self.tree), width=100).pack(side="left", padx=2)
+        ctk.CTkButton(bar, text="📋 Copiar link", command=lambda: self.app._copiar_link_tree(self.tree), width=100).pack(side="left", padx=2)
 
         style = ttk.Style()
         style.theme_use("clam")
@@ -1849,18 +2261,65 @@ class AccountPanel(ctk.CTkFrame):
 
         frame_log = ctk.CTkFrame(right)
         frame_log.grid(row=1, column=0, sticky="nsew", padx=4, pady=(2, 4))
-        ctk.CTkLabel(frame_log, text=f"Registro en vivo - {self.account.get('nombre', '')}").pack(anchor="w", padx=6, pady=(4, 2))
+        self.lbl_log_titulo = ctk.CTkLabel(frame_log, text=f"Registro en vivo - {self.account.get('nombre', '')}")
+        self.lbl_log_titulo.pack(anchor="w", padx=6, pady=(4, 2))
         self.txt_log = ctk.CTkTextbox(frame_log, font=ctk.CTkFont(family="Consolas", size=11))
         self.txt_log.pack(fill="both", expand=True, padx=6, pady=(0, 6))
         self.txt_log.configure(state="disabled")
 
+        #Bindings para edición en vivo
+        self.ent_nombre.bind("<KeyRelease>", self._al_editar_campos)
+        self.ent_nombre.bind("<FocusOut>", self._al_editar_campos)
+        self.txt_keywords.bind("<KeyRelease>", self._al_editar_campos)
+        self.txt_locations.bind("<KeyRelease>", self._al_editar_campos)
+        self.ent_termino.bind("<KeyRelease>", self._al_editar_campos)
+        for ent in (self.ent_scrolls, self.ent_posts, self.ent_grupos, self.ent_ocr, self.ent_port, self.ent_proxy):
+            ent.bind("<KeyRelease>", self._al_editar_campos)
+            ent.bind("<FocusOut>", self._al_editar_campos)
+
         self.cargar_historial(silencioso=True)
 
+    def _al_editar_campos(self, event=None):
+        if self._editando:
+            return
+        self._editando = True
+        try:
+            nuevo_nombre = self.ent_nombre.get().strip()
+            nombre_anterior = self.account.get("nombre", "")
+            if nuevo_nombre and nuevo_nombre != nombre_anterior:
+                self.account["nombre"] = nuevo_nombre
+                self.app.cambiar_nombre_cuenta_en_vivo(self, nombre_anterior, nuevo_nombre)
+
+            self.account["keywords"] = [k.strip() for k in self.txt_keywords.get("1.0", "end").splitlines() if k.strip()]
+            self.account["locations"] = [l.strip() for l in self.txt_locations.get("1.0", "end").splitlines() if l.strip()]
+            self.account["termino"] = self.ent_termino.get().strip() or "WhatsApp"
+            self.account["proxy"] = self.ent_proxy.get().strip()
+
+            for key, ent in [
+                ("max_scrolls", self.ent_scrolls),
+                ("max_posts", self.ent_posts),
+                ("max_grupos", self.ent_grupos),
+                ("max_ocr", self.ent_ocr),
+                ("port", self.ent_port),
+            ]:
+                try:
+                    val = int(ent.get().strip())
+                    if val >= 0:
+                        self.account[key] = val
+                except ValueError:
+                    pass
+
+            self.app.guardar_cuentas_en_vivo()
+        finally:
+            self._editando = False
+
     def obtener_datos(self):
+        self._al_editar_campos()
         nombre = self.ent_nombre.get().strip() or self.account_id
         keywords = [k.strip() for k in self.txt_keywords.get("1.0", "end").splitlines() if k.strip()]
         locations = [l.strip() for l in self.txt_locations.get("1.0", "end").splitlines() if l.strip()]
         termino = self.ent_termino.get().strip() or "WhatsApp"
+        proxy = self.ent_proxy.get().strip()
         try:
             max_scrolls = int(self.ent_scrolls.get())
             max_posts = int(self.ent_posts.get())
@@ -1875,6 +2334,7 @@ class AccountPanel(ctk.CTkFrame):
             "keywords": keywords,
             "locations": locations,
             "termino": termino,
+            "proxy": proxy,
             "max_scrolls": max_scrolls,
             "max_posts": max_posts,
             "max_grupos": max_grupos,
@@ -1903,9 +2363,12 @@ class AccountPanel(ctk.CTkFrame):
             edge_exe,
             f"--remote-debugging-port={port}",
             f"--user-data-dir={profile_dir}",
-            "https://es-la.facebook.com"
         ]
-        self.log(f"🚀 Lanzando Edge (puerto {port}, perfil {profile_dir})...")
+        if data.get("proxy"):
+            cmd.append(f"--proxy-server={data['proxy']}")
+        cmd.append("https://es-la.facebook.com")
+
+        self.log(f"🚀 Lanzando Edge (puerto {port}, perfil {profile_dir}, proxy: {data.get('proxy') or 'sin proxy'})...")
         try:
             subprocess.Popen(cmd)
         except Exception as e:
@@ -1996,13 +2459,14 @@ class AccountPanel(ctk.CTkFrame):
         )
 
 
+
 #INTERFAZ PRINCIPAL MULTICUENTA
 class App(ctk.CTk):
     def __init__(self):
         super().__init__()
-        self.title("Scrolleo de Info MULTICUENTA - Hilos Simultáneos")
-        self.geometry("1460x920")
-        self.minsize(1260, 820)
+        self.title("Scrolleo de Info MULTICUENTA - Dashboard, Programador y Proxy")
+        self.geometry("1480x940")
+        self.minsize(1280, 840)
 
         self.log_queue = queue.Queue()
         self.result_queue = queue.Queue()
@@ -2016,10 +2480,23 @@ class App(ctk.CTk):
         self.stop_events = {}
         self.pause_events = {}
         self.threads = {}
+        self.scrapers = {}
 
         self.account_panels = {}
         self.leads_mem = []
         self.hallazgos_global = []
+
+        #Scheduler state
+        self.scheduler_active = False
+        self.scheduler_next_ts = None
+        self.scheduler_mode = "hours"
+        self.scheduler_interval_sec = 0
+        self.scheduler_daily_time = (0, 0)
+        self.scheduler_post_finish_min = 30
+        self.scheduler_target = "Todas las cuentas"
+        self.scheduler_waiting_finish = False
+        self.scheduler_target_cids = []
+        self._scheduler_stop = threading.Event()
 
         self._construir_ui()
         self.after(150, self._procesar_colas)
@@ -2080,13 +2557,18 @@ class App(ctk.CTk):
         self.tabview = ctk.CTkTabview(self)
         self.tabview.grid(row=1, column=0, sticky="nsew", padx=10, pady=(2, 8))
 
-        tab_global = self.tabview.add("⚙️ Global / Plantillas")
+        tab_dash = self.tabview.add("📊 Dashboard")
+        self.dashboard_panel = DashboardPanel(tab_dash, self)
+        self.dashboard_panel.pack(fill="both", expand=True)
+
+        tab_global = self.tabview.add("⚙️ Global / Plantillas / Programador")
         self._construir_tab_global(tab_global)
 
         for cuenta in self.cuentas:
             nombre_tab = f"👤 {cuenta.get('nombre', cuenta['id'])}"
             tab = self.tabview.add(nombre_tab)
             panel = AccountPanel(tab, self, cuenta)
+            panel.tab_title = nombre_tab
             panel.pack(fill="both", expand=True)
             self.account_panels[cuenta["id"]] = panel
 
@@ -2105,10 +2587,54 @@ class App(ctk.CTk):
         parent.grid_columnconfigure(0, weight=1)
         parent.grid_rowconfigure(0, weight=1)
 
-        frame = ctk.CTkScrollableFrame(parent, label_text="Configuración Global y Plantillas WhatsApp")
+        frame = ctk.CTkScrollableFrame(parent, label_text="Configuración Global, Plantillas, IA y Programador")
         frame.grid(row=0, column=0, sticky="nsew", padx=8, pady=8)
 
-        ctk.CTkLabel(frame, text="💬 Plantilla por categoría", font=ctk.CTkFont(weight="bold")).pack(anchor="w", padx=8, pady=(6, 2))
+        #Programador
+        ctk.CTkLabel(frame, text="⏰ Programador automático de rondas", font=ctk.CTkFont(size=14, weight="bold")).pack(anchor="w", padx=8, pady=(8, 4))
+        f_sched = ctk.CTkFrame(frame)
+        f_sched.pack(fill="x", padx=8, pady=4)
+
+        ctk.CTkLabel(f_sched, text="Modo:").grid(row=0, column=0, padx=6, pady=4, sticky="w")
+        self.cmb_sched_modo = ctk.CTkComboBox(
+            f_sched,
+            values=["Cada X minutos", "Cada X horas", "Hora específica (HH:MM)"],
+            width=220,
+            command=self._cambiar_modo_scheduler
+        )
+        self.cmb_sched_modo.grid(row=0, column=1, padx=4, pady=4)
+        self.cmb_sched_modo.set("Cada X horas")
+
+        self.lbl_sched_val = ctk.CTkLabel(f_sched, text="Valor (horas, ej. 2 o 4):")
+        self.lbl_sched_val.grid(row=1, column=0, padx=6, pady=4, sticky="w")
+        self.ent_sched_val = ctk.CTkEntry(f_sched, width=110)
+        self.ent_sched_val.grid(row=1, column=1, padx=4, pady=4, sticky="w")
+        self.ent_sched_val.insert(0, "2")
+
+        self.lbl_sched_post = ctk.CTkLabel(f_sched, text="Minutos tras terminar (solo si repite):")
+        self.lbl_sched_post.grid(row=2, column=0, padx=6, pady=4, sticky="w")
+        self.ent_sched_post_min = ctk.CTkEntry(f_sched, width=110)
+        self.ent_sched_post_min.grid(row=2, column=1, padx=4, pady=4, sticky="w")
+        self.ent_sched_post_min.insert(0, "30")
+
+        ctk.CTkLabel(f_sched, text="Aplicar a:").grid(row=3, column=0, padx=6, pady=4, sticky="w")
+        opciones_cuentas = ["Todas las cuentas"] + [c.get("nombre", c["id"]) for c in self.cuentas]
+        self.cmb_sched_target = ctk.CTkComboBox(f_sched, values=opciones_cuentas, width=220)
+        self.cmb_sched_target.grid(row=3, column=1, padx=4, pady=4, sticky="w")
+        self.cmb_sched_target.set("Todas las cuentas")
+
+        f_sched_btns = ctk.CTkFrame(f_sched)
+        f_sched_btns.grid(row=4, column=0, columnspan=2, sticky="w", padx=6, pady=6)
+        ctk.CTkButton(f_sched_btns, text="⏰ Activar programación", command=self.activar_programador, fg_color="#2563eb").pack(side="left", padx=4)
+        ctk.CTkButton(f_sched_btns, text="⏹ Cancelar programación", command=self.cancelar_programador, fg_color="#b91c1c").pack(side="left", padx=4)
+
+        self.lbl_sched_estado = ctk.CTkLabel(f_sched, text="Programador inactivo.", font=ctk.CTkFont(size=12), text_color="#93c5fd")
+        self.lbl_sched_estado.grid(row=5, column=0, columnspan=2, padx=6, pady=(0, 6), sticky="w")
+
+        self._cambiar_modo_scheduler("Cada X horas")
+
+        #Plantillas WhatsApp
+        ctk.CTkLabel(frame, text="💬 Plantilla por categoría", font=ctk.CTkFont(size=14, weight="bold")).pack(anchor="w", padx=8, pady=(14, 2))
         self.cmb_plantilla = ctk.CTkComboBox(
             frame,
             values=list(self.config_data["plantillas"].keys()),
@@ -2118,20 +2644,34 @@ class App(ctk.CTk):
         self.cmb_plantilla.pack(anchor="w", padx=8, pady=2)
         self.cmb_plantilla.set("General")
 
-        self.txt_plantilla = ctk.CTkTextbox(frame, height=90)
+        self.txt_plantilla = ctk.CTkTextbox(frame, height=80)
         self.txt_plantilla.pack(fill="x", padx=8, pady=4)
         self.txt_plantilla.insert("1.0", self.config_data["plantillas"].get("General", ""))
 
         ctk.CTkButton(frame, text="💾 Guardar plantilla", command=self._guardar_plantilla, width=180).pack(anchor="w", padx=8, pady=4)
 
-        ctk.CTkLabel(frame, text="🛡️ Anti-bloqueo global", font=ctk.CTkFont(weight="bold")).pack(anchor="w", padx=8, pady=(12, 2))
+        #IA opcional
+        ctk.CTkLabel(frame, text="✨ Personalización de mensajes con IA (opcional)", font=ctk.CTkFont(size=14, weight="bold")).pack(anchor="w", padx=8, pady=(14, 2))
+        self.chk_ia = ctk.CTkCheckBox(frame, text="Usar personalización inteligente / IA al abrir WhatsApp")
+        if self.config_data.get("usar_ia_mensaje", True):
+            self.chk_ia.select()
+        self.chk_ia.pack(anchor="w", padx=8, pady=4)
+
+        ctk.CTkLabel(frame, text="OpenAI API Key opcional (si se deja vacío usa generador local):").pack(anchor="w", padx=8, pady=(4, 0))
+        self.ent_ia_key = ctk.CTkEntry(frame, width=360, placeholder_text="sk-...")
+        self.ent_ia_key.pack(anchor="w", padx=8, pady=4)
+        if self.config_data.get("ia_api_key"):
+            self.ent_ia_key.insert(0, self.config_data["ia_api_key"])
+
+        #Anti-bloqueo
+        ctk.CTkLabel(frame, text="🛡️ Anti-bloqueo global", font=ctk.CTkFont(size=14, weight="bold")).pack(anchor="w", padx=8, pady=(14, 2))
         f_anti = ctk.CTkFrame(frame)
         f_anti.pack(fill="x", padx=8, pady=4)
 
         ctk.CTkLabel(f_anti, text="Límite sesión (min, 0 = sin límite):").grid(row=0, column=0, padx=6, pady=4, sticky="w")
         self.ent_max_min = ctk.CTkEntry(f_anti, width=60)
         self.ent_max_min.grid(row=0, column=1, padx=4, pady=4)
-        self.ent_max_min.insert(0, str(self.config_data.get("max_minutos", 20)))
+        self.ent_max_min.insert(0, str(self.config_data.get("max_minutos", 0)))
 
         ctk.CTkLabel(f_anti, text="Pausa larga cada N grupos:").grid(row=1, column=0, padx=6, pady=4, sticky="w")
         self.ent_pausa_cada = ctk.CTkEntry(f_anti, width=60)
@@ -2156,7 +2696,7 @@ class App(ctk.CTk):
         self.chk_skip.select()
         self.chk_skip.pack(anchor="w", padx=8, pady=4)
 
-        self.chk_pausa_bloqueo = ctk.CTkCheckBox(frame, text="Auto-pausar si Facebook bloquea/captcha")
+        self.chk_pausa_bloqueo = ctk.CTkCheckBox(frame, text="Auto-pausar cuenta si Facebook bloquea/captcha")
         self.chk_pausa_bloqueo.select()
         self.chk_pausa_bloqueo.pack(anchor="w", padx=8, pady=4)
 
@@ -2184,10 +2724,11 @@ class App(ctk.CTk):
 
         bar = ctk.CTkFrame(parent)
         bar.grid(row=1, column=0, sticky="ew", padx=4, pady=(2, 4))
-        ctk.CTkButton(bar, text="🔗 Abrir link", command=lambda: self._abrir_link_tree(self.tree_unicos), width=110).pack(side="left", padx=2)
-        ctk.CTkButton(bar, text="💬 WhatsApp con mensaje", command=lambda: self._abrir_whatsapp_tree(self.tree_unicos), width=175, fg_color="#15803d", hover_color="#166534").pack(side="left", padx=2)
-        ctk.CTkButton(bar, text="🖼️ Ver evidencia", command=lambda: self._ver_evidencia_tree(self.tree_unicos), width=130).pack(side="left", padx=2)
-        ctk.CTkButton(bar, text="📋 Copiar link", command=lambda: self._copiar_link_tree(self.tree_unicos), width=110).pack(side="left", padx=2)
+        ctk.CTkButton(bar, text="🔗 Abrir link", command=lambda: self._abrir_link_tree(self.tree_unicos), width=105).pack(side="left", padx=2)
+        ctk.CTkButton(bar, text="💬 WhatsApp", command=lambda: self._abrir_whatsapp_tree(self.tree_unicos), width=110, fg_color="#15803d", hover_color="#166534").pack(side="left", padx=2)
+        ctk.CTkButton(bar, text="✨ WhatsApp IA", command=lambda: self._abrir_whatsapp_tree(self.tree_unicos, usar_ia=True), width=125, fg_color="#7c3aed", hover_color="#6d28d9").pack(side="left", padx=2)
+        ctk.CTkButton(bar, text="🖼️ Ver evidencia", command=lambda: self._ver_evidencia_tree(self.tree_unicos), width=125).pack(side="left", padx=2)
+        ctk.CTkButton(bar, text="📋 Copiar link", command=lambda: self._copiar_link_tree(self.tree_unicos), width=105).pack(side="left", padx=2)
         ctk.CTkButton(bar, text="🔄 Recargar", command=self.cargar_leads_unicos, width=90).pack(side="left", padx=2)
         ctk.CTkButton(bar, text="🔍 Validar Links WA", command=self.validar_links_existentes, width=145).pack(side="left", padx=2)
 
@@ -2209,6 +2750,262 @@ class App(ctk.CTk):
         self.tree_unicos.configure(yscrollcommand=scroll_u.set)
         scroll_u.grid(row=2, column=1, sticky="ns")
         self.tree_unicos.bind("<Double-1>", lambda e: self._abrir_link_tree(self.tree_unicos))
+
+    #Edición en vivo de cuentas
+    def cambiar_nombre_cuenta_en_vivo(self, panel: AccountPanel, old_name: str, new_name: str):
+        # 1. Renombrar pestaña
+        old_tab_title = getattr(panel, "tab_title", f"👤 {old_name}")
+        new_tab_title = f"👤 {new_name}"
+        try:
+            seg_btn = getattr(self.tabview, "_segmented_button", None)
+            tab_dict = getattr(self.tabview, "_tab_dict", None)
+            if seg_btn is not None and hasattr(seg_btn, "_buttons_dict") and isinstance(tab_dict, dict):
+                buttons_dict = seg_btn._buttons_dict
+                if old_tab_title in tab_dict and old_tab_title in buttons_dict:
+                    tab_dict[new_tab_title] = tab_dict.pop(old_tab_title)
+                    btn = buttons_dict.pop(old_tab_title)
+                    btn.configure(text=new_tab_title)
+                    buttons_dict[new_tab_title] = btn
+                    if seg_btn.get() == old_tab_title:
+                        seg_btn.set(new_tab_title)
+                else:
+                    for key, btn in list(buttons_dict.items()):
+                        try:
+                            if key == old_tab_title or btn.cget("text") == old_tab_title:
+                                btn.configure(text=new_tab_title)
+                                buttons_dict.pop(key, None)
+                                buttons_dict[new_tab_title] = btn
+                                if key in tab_dict:
+                                    tab_dict[new_tab_title] = tab_dict.pop(key)
+                                if seg_btn.get() == key:
+                                    seg_btn.set(new_tab_title)
+                                break
+                        except Exception:
+                            pass
+            panel.tab_title = new_tab_title
+        except Exception:
+            pass
+
+        #2. Actualizar encabezados visuales del panel
+        try:
+            panel.left_frame.configure(label_text=f"Configuración: {new_name}")
+            panel.lbl_log_titulo.configure(text=f"Registro en vivo - {new_name}")
+        except Exception:
+            pass
+
+        #3. Actualizar combobox del Programador
+        self.actualizar_opciones_scheduler()
+
+        #4. Migrar registros en SQLite
+        if old_name and new_name and old_name != new_name:
+            try:
+                self.storage.renombrar_cuenta(old_name, new_name)
+            except Exception:
+                pass
+
+        #5. Actualizar scraper activo si está corriendo
+        scraper = self.scrapers.get(panel.account_id)
+        if scraper is not None:
+            scraper.account_name = new_name
+
+        #6. Refrescar historial y vistas
+        panel.cargar_historial(silencioso=True)
+        self.cargar_leads_unicos()
+        self.dashboard_panel.actualizar()
+
+    def actualizar_opciones_scheduler(self):
+        if not hasattr(self, "cmb_sched_target"):
+            return
+        actual = self.cmb_sched_target.get()
+        opciones = ["Todas las cuentas"] + [
+            (p.ent_nombre.get().strip() or p.account_id) for p in self.account_panels.values()
+        ]
+        self.cmb_sched_target.configure(values=opciones)
+        if actual in opciones:
+            self.cmb_sched_target.set(actual)
+        else:
+            self.cmb_sched_target.set("Todas las cuentas")
+
+    def guardar_cuentas_en_vivo(self):
+        guardar_cuentas([p.account for p in self.account_panels.values()])
+
+    #Programador
+    def _cambiar_modo_scheduler(self, modo):
+        if modo == "Cada X minutos":
+            self.lbl_sched_val.configure(text="Valor (minutos, ej. 10 o 20):")
+            self.ent_sched_val.delete(0, "end")
+            self.ent_sched_val.insert(0, "20")
+            self.lbl_sched_post.configure(text="Minutos tras terminar (opcional):")
+        elif modo == "Cada X horas":
+            self.lbl_sched_val.configure(text="Valor (horas, ej. 2 o 4):")
+            self.ent_sched_val.delete(0, "end")
+            self.ent_sched_val.insert(0, "2")
+            self.lbl_sched_post.configure(text="Minutos tras terminar (opcional):")
+        else:
+            self.lbl_sched_val.configure(text="Hora de inicio (HH:MM, ej. 09:30):")
+            self.ent_sched_val.delete(0, "end")
+            self.ent_sched_val.insert(0, "09:30")
+            self.lbl_sched_post.configure(text="Minutos para repetir tras terminar (0 = solo diario):")
+            self.ent_sched_post_min.delete(0, "end")
+            self.ent_sched_post_min.insert(0, "30")
+
+    def activar_programador(self):
+        modo = self.cmb_sched_modo.get()
+        val_txt = self.ent_sched_val.get().strip()
+        target = self.cmb_sched_target.get()
+
+        try:
+            post_min = int(self.ent_sched_post_min.get() or 0)
+            if post_min < 0:
+                post_min = 0
+        except ValueError:
+            messagebox.showerror("Valor inválido", "Los minutos tras terminar deben ser un entero >= 0.")
+            return
+
+        if modo == "Cada X minutos":
+            try:
+                mins = float(val_txt)
+                if mins < 1:
+                    raise ValueError()
+            except ValueError:
+                messagebox.showerror("Valor inválido", "Ingresa un número de minutos mayor o igual a 1 (ej. 10, 20).")
+                return
+            self.scheduler_mode = "minutes"
+            self.scheduler_interval_sec = mins * 60
+            self.scheduler_next_ts = time.time() + self.scheduler_interval_sec
+
+        elif modo == "Cada X horas":
+            try:
+                horas = float(val_txt)
+                if horas <= 0:
+                    raise ValueError()
+            except ValueError:
+                messagebox.showerror("Valor inválido", "Ingresa un número de horas mayor a 0 (ej. 1, 2, 4).")
+                return
+            self.scheduler_mode = "hours"
+            self.scheduler_interval_sec = horas * 3600
+            self.scheduler_next_ts = time.time() + self.scheduler_interval_sec
+
+        else:
+            m = re.match(r'^(\d{1,2}):(\d{2})$', val_txt)
+            if not m:
+                messagebox.showerror("Hora inválida", "Usa formato HH:MM (ej. 09:30).")
+                return
+            hh, mm = int(m.group(1)), int(m.group(2))
+            if not (0 <= hh < 24 and 0 <= mm < 60):
+                messagebox.showerror("Hora inválida", "Hora fuera de rango.")
+                return
+            self.scheduler_mode = "daily"
+            self.scheduler_daily_time = (hh, mm)
+            self.scheduler_post_finish_min = post_min
+            now = datetime.now()
+            nxt = now.replace(hour=hh, minute=mm, second=0, microsecond=0)
+            if nxt <= now:
+                nxt += timedelta(days=1)
+            self.scheduler_next_ts = nxt.timestamp()
+
+        self.scheduler_target = target
+        self.scheduler_post_finish_min = post_min
+        self.scheduler_waiting_finish = False
+        self.scheduler_target_cids = []
+        self.scheduler_active = True
+        self._scheduler_stop.clear()
+
+        threading.Thread(target=self._scheduler_loop, daemon=True).start()
+        self._actualizar_label_programador()
+        self._log_global(f"⏰ Programador activado ({modo} -> {target})")
+
+    def cancelar_programador(self):
+        self.scheduler_active = False
+        self.scheduler_waiting_finish = False
+        self._scheduler_stop.set()
+        self.lbl_sched_estado.configure(text="Programador cancelado.")
+        self._log_global("⏹️ Programador cancelado.")
+
+    def _scheduler_loop(self):
+        while self.scheduler_active and not self._scheduler_stop.is_set():
+            if self.scheduler_waiting_finish:
+                vivas = []
+                for cid in self.scheduler_target_cids:
+                    th = self.threads.get(cid)
+                    if th and th.is_alive():
+                        vivas.append(cid)
+                if not vivas:
+                    self.scheduler_waiting_finish = False
+                    self.scheduler_target_cids = []
+                    if self.scheduler_mode == "daily":
+                        if self.scheduler_post_finish_min > 0:
+                            self.scheduler_next_ts = time.time() + self.scheduler_post_finish_min * 60
+                        else:
+                            hh, mm = self.scheduler_daily_time
+                            now = datetime.now()
+                            nxt = now.replace(hour=hh, minute=mm, second=0, microsecond=0)
+                            if nxt <= now:
+                                nxt += timedelta(days=1)
+                            self.scheduler_next_ts = nxt.timestamp()
+                    else:
+                        self.scheduler_next_ts = time.time() + self.scheduler_interval_sec
+
+            elif self.scheduler_next_ts and time.time() >= self.scheduler_next_ts:
+                target = self.scheduler_target
+                self.after(0, lambda t=target: self._ejecutar_ronda_programada(t))
+
+            self.after(0, self._actualizar_label_programador)
+            time.sleep(2)
+
+    def _actualizar_label_programador(self):
+        if not self.scheduler_active:
+            return
+        if self.scheduler_waiting_finish:
+            self.lbl_sched_estado.configure(
+                text=f"⏰ Ronda en ejecución ({self.scheduler_target})... esperando a que termine para calcular la siguiente."
+            )
+            return
+        if not self.scheduler_next_ts:
+            return
+        restante = max(0, int(self.scheduler_next_ts - time.time()))
+        h = restante // 3600
+        m = (restante % 3600) // 60
+        s = restante % 60
+        dt = datetime.fromtimestamp(self.scheduler_next_ts).strftime("%H:%M:%S")
+        self.lbl_sched_estado.configure(
+            text=f"⏰ ACTIVO ({self.scheduler_target}) | Próxima ejecución: {dt} (en {h:02d}:{m:02d}:{s:02d})"
+        )
+
+    def _ejecutar_ronda_programada(self, target):
+        self._log_global(f"⏰ Ejecutando ronda programada para: {target}")
+        started_cids = []
+
+        if target == "Todas las cuentas":
+            datos = self._obtener_todas_las_cuentas_ui()
+            if datos is None:
+                return
+            cruces = self._validar_cruces_palabras(datos)
+            if cruces:
+                self._log_global("⚠️ Ronda programada omitida: hay palabras clave repetidas entre cuentas.")
+                self.scheduler_next_ts = time.time() + 60
+                return
+            for cid, panel in self.account_panels.items():
+                if self.threads.get(cid) and self.threads[cid].is_alive():
+                    continue
+                ok = self._lanzar_cuenta(panel, actualizar_datos=False)
+                if ok:
+                    started_cids.append(cid)
+        else:
+            for cid, panel in self.account_panels.items():
+                nombre = panel.ent_nombre.get().strip() or panel.account.get("nombre", "")
+                if nombre == target:
+                    ok = self._lanzar_cuenta(panel, actualizar_datos=False)
+                    if ok:
+                        started_cids.append(cid)
+                    break
+
+        if started_cids:
+            self.scheduler_target_cids = started_cids
+            self.scheduler_waiting_finish = True
+        else:
+            self._log_global("⚠️ No se pudo iniciar ninguna cuenta en la ronda programada (¿Edge no está abierto?). Reintentando en 1 min.")
+            self.scheduler_next_ts = time.time() + 60
 
     #Plantillas
     def _cambiar_plantilla(self, cat):
@@ -2233,8 +3030,7 @@ class App(ctk.CTk):
                 if not k:
                     continue
                 mapa.setdefault(k, []).append(c.get("nombre") or c.get("id"))
-        cruces = {k: lista for k, lista in mapa.items() if len(set(lista)) > 1}
-        return cruces
+        return {k: lista for k, lista in mapa.items() if len(set(lista)) > 1}
 
     def _obtener_todas_las_cuentas_ui(self):
         resultado = []
@@ -2246,7 +3042,8 @@ class App(ctk.CTk):
             return None
         guardar_cuentas(resultado)
         return resultado
-#Botones de iniciar, pausar y detener cuentas
+
+    #Iniciar,Pausar,Detener
     def iniciar_una_cuenta(self, panel):
         datos = self._obtener_todas_las_cuentas_ui()
         if datos is None:
@@ -2279,6 +3076,8 @@ class App(ctk.CTk):
             self.config_data["pausa_larga_cada"] = int(self.ent_pausa_cada.get() or 0)
             self.config_data["pausa_larga_min"] = int(self.ent_pausa_min.get() or 15)
             self.config_data["pausa_larga_max"] = int(self.ent_pausa_max.get() or 35)
+            self.config_data["usar_ia_mensaje"] = bool(self.chk_ia.get())
+            self.config_data["ia_api_key"] = self.ent_ia_key.get().strip()
             guardar_config(self.config_data)
         except ValueError:
             messagebox.showerror("Error", "Los valores anti-bloqueo deben ser números enteros.")
@@ -2289,32 +3088,33 @@ class App(ctk.CTk):
             if self.threads.get(cid) and self.threads[cid].is_alive():
                 panel.log("ℹ️ Esta cuenta ya está en ejecución.")
                 continue
-            self._lanzar_cuenta(panel, actualizar_datos=False)
-            lanzadas += 1
+            ok = self._lanzar_cuenta(panel, actualizar_datos=False)
+            if ok:
+                lanzadas += 1
 
         if lanzadas:
             self._log_global(f"🚀 {lanzadas} cuentas iniciadas en paralelo.")
         else:
-            self._log_global("⚠️ No se inició ninguna cuenta (todas estaban activas o sin datos).")
+            self._log_global("⚠️ No se inició ninguna cuenta.")
 
     def _lanzar_cuenta(self, panel: AccountPanel, actualizar_datos=True):
         cid = panel.account_id
         if self.threads.get(cid) and self.threads[cid].is_alive():
             panel.log("ℹ️ Esta cuenta ya está en ejecución.")
-            return
+            return False
 
         if actualizar_datos:
             try:
                 data = panel.obtener_datos()
             except ValueError as e:
                 panel.log(f"⚠️ {e}")
-                return
+                return False
         else:
             data = panel.account
 
         if not data.get("keywords") or not data.get("locations"):
             panel.log("⚠️ Ingresa al menos una palabra clave y una ubicación.")
-            return
+            return False
 
         stop_ev = self.stop_events.setdefault(cid, threading.Event())
         pause_ev = self.pause_events.setdefault(cid, threading.Event())
@@ -2326,12 +3126,13 @@ class App(ctk.CTk):
 
         if not puerto_abierto("127.0.0.1", port):
             panel.log(f"⚠️ Edge no está escuchando en el puerto {port}. Usa '🚀 Abrir Edge de esta cuenta' primero.")
-            return
+            return False
 
         panel.btn_iniciar.configure(state="disabled")
         panel.btn_pausa.configure(state="normal", text="⏸ Pausar cuenta")
         panel.btn_detener.configure(state="normal")
-        panel.log(f"🚀 Iniciando cuenta en puerto {port}...")
+        panel.lbl_status.configure(text="Ejecutando...", text_color="white")
+        panel.log(f"🚀 Iniciando cuenta en puerto {port} (proxy: {data.get('proxy') or 'ninguno'})...")
 
         scraper = FacebookScraper(
             account_id=cid,
@@ -2344,13 +3145,15 @@ class App(ctk.CTk):
             pause_event=pause_ev,
             storage=self.storage,
             debug_address=debug_addr,
+            proxy=data.get("proxy", ""),
             validar_links=bool(self.chk_validar.get()),
             auto_pausa_bloqueo=bool(self.chk_pausa_bloqueo.get()),
-            max_minutos=self.config_data.get("max_minutos", 20),
+            max_minutos=self.config_data.get("max_minutos", 0),
             pausa_larga_cada=self.config_data.get("pausa_larga_cada", 5),
             pausa_larga_min=self.config_data.get("pausa_larga_min", 15),
             pausa_larga_max=self.config_data.get("pausa_larga_max", 35),
         )
+        self.scrapers[cid] = scraper
 
         th = threading.Thread(
             target=scraper.run,
@@ -2368,6 +3171,7 @@ class App(ctk.CTk):
         )
         self.threads[cid] = th
         th.start()
+        return True
 
     def toggle_pausa_cuenta(self, panel: AccountPanel):
         cid = panel.account_id
@@ -2404,11 +3208,11 @@ class App(ctk.CTk):
             panel.log("⏹️ Deteniendo (global)...")
 
     #Limpieza y exportación
-    
     def limpiar_visitados(self):
         try:
             self.storage.limpiar_visitados()
             self._log_global("🧹 Lista de grupos visitados borrada.")
+            self.dashboard_panel.actualizar()
         except Exception as e:
             self._log_global(f"⚠️ Error: {e}")
 
@@ -2418,6 +3222,7 @@ class App(ctk.CTk):
         self.cargar_leads_unicos()
         for panel in self.account_panels.values():
             panel.cargar_historial(silencioso=True)
+        self.dashboard_panel.actualizar()
 
     def abrir_resultados(self):
         os.makedirs(RESULTS_DIR, exist_ok=True)
@@ -2445,12 +3250,13 @@ class App(ctk.CTk):
 
         threading.Thread(target=worker, daemon=True).start()
 
-    #Tablas y filtros
+    #Tablas / Filtros
     def cargar_leads_unicos(self):
         try:
             self.leads_mem = self.storage.obtener_leads_unicos()
             self._refrescar_tabla_leads()
             self._log_global(f"🔄 Leads únicos cargados: {len(self.leads_mem)}")
+            self.dashboard_panel.actualizar()
         except Exception as e:
             self._log_global(f"⚠️ Error cargando leads únicos: {e}")
 
@@ -2478,7 +3284,7 @@ class App(ctk.CTk):
                 )
             )
 
-    # acciones de filas
+    #Acciones sobre filas
     def _vals_de_fila(self, tree):
         item = tree.focus()
         if not item:
@@ -2501,20 +3307,22 @@ class App(ctk.CTk):
             return vals[9] if len(vals) >= 10 else ""
         return vals[12] if len(vals) >= 13 else ""
 
-    def _obtener_telefono_y_categoria_de_fila(self, tree):
+    def _obtener_datos_contacto_de_fila(self, tree):
         vals = self._vals_de_fila(tree)
         if not vals:
-            return "", "General", ""
+            return "", "General", "", ""
         if tree is self.tree_unicos:
             tel = vals[1] or ""
             cat = vals[3] or "General"
             link = vals[2] or ""
+            ctx = vals[8] if len(vals) >= 9 else ""
         else:
             tel = vals[6] or vals[7] or ""
             cat = vals[5] or "General"
             link = vals[8] or ""
+            ctx = vals[11] if len(vals) >= 12 else ""
         tel10 = normalizar_telefono(tel) or extraer_telefono_de_link(link)
-        return tel10, cat, link
+        return tel10, cat, link, ctx
 
     def _abrir_link_tree(self, tree):
         link = self._obtener_link_de_fila(tree)
@@ -2523,8 +3331,8 @@ class App(ctk.CTk):
         else:
             messagebox.showinfo("Sin link", "Selecciona una fila con link.")
 
-    def _abrir_whatsapp_tree(self, tree):
-        tel10, cat, link = self._obtener_telefono_y_categoria_de_fila(tree)
+    def _abrir_whatsapp_tree(self, tree, usar_ia=False):
+        tel10, cat, link, ctx = self._obtener_datos_contacto_de_fila(tree)
         if not tel10:
             if link and "chat.whatsapp.com" in link.lower():
                 abrir_en_nueva_pestana(link)
@@ -2537,7 +3345,16 @@ class App(ctk.CTk):
         if mensaje_actual and self.cmb_plantilla.get().strip() == cat:
             plantilla = mensaje_actual
 
-        abrir_whatsapp_con_mensaje(tel10, plantilla)
+        usar_ia_cfg = bool(self.chk_ia.get()) if hasattr(self, "chk_ia") else self.config_data.get("usar_ia_mensaje", True)
+        api_key = self.ent_ia_key.get().strip() if hasattr(self, "ent_ia_key") else self.config_data.get("ia_api_key", "")
+
+        if usar_ia or usar_ia_cfg:
+            mensaje = generar_mensaje_ia(ctx, cat, plantilla, api_key=api_key)
+            self._log_global(f"✨ Mensaje personalizado generado: {mensaje[:90]}...")
+        else:
+            mensaje = plantilla
+
+        abrir_whatsapp_con_mensaje(tel10, mensaje)
 
     def _ver_evidencia_tree(self, tree):
         ev = self._obtener_evidencia_de_fila(tree)
@@ -2553,7 +3370,7 @@ class App(ctk.CTk):
             self.clipboard_append(link)
             messagebox.showinfo("Copiado", "Link copiado al portapapeles.")
 
-    Colas y logs
+    #Colas y logs
     def _log_global(self, msg):
         if hasattr(self, "lbl_global_status"):
             self.lbl_global_status.configure(text=msg)
@@ -2597,7 +3414,8 @@ class App(ctk.CTk):
             while True:
                 cid, status = self.status_queue.get_nowait()
                 if cid in self.account_panels:
-                    self.account_panels[cid].lbl_status.configure(text=status)
+                    color = "#ff6b6b" if "Restringida" in status else "white"
+                    self.account_panels[cid].lbl_status.configure(text=status, text_color=color)
         except queue.Empty:
             pass
 
@@ -2623,6 +3441,8 @@ class App(ctk.CTk):
                     self.cargar_leads_unicos()
 
     def _on_close(self):
+        self.scheduler_active = False
+        self._scheduler_stop.set()
         activos = [cid for cid, th in self.threads.items() if th and th.is_alive()]
         if activos:
             if not messagebox.askyesno(
