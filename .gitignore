@@ -1,31 +1,31 @@
-# Entorno virtual
+#Entorno virtual
 .venv/
 venv/
 env/
 
-# Archivos de Python
+#Archivos de Python
 __pycache__/
 *.py[cod]
 *$py.class
 
-# Perfiles de Edge (contienen sesiones y cookies de tus cuentas)
+#Perfiles de Edge
 EdgeProfile*/
 EdgeProfile_Cuenta*/
 
-# Resultados y datos locales
+#Resultados y datos locales
 resultados/
 config.json
 cuentas.json
 cookies_backup.json
 
-# Archivos de compilación y empaquetado
+#Archivos de compilación y empaquetado
 build/
 dist/
 *.spec
 *.exe
 crear_exe.bat
 
-# Archivos del sistema y del editor
+#Archivos del sistema y del editor
 .DS_Store
 Thumbs.db
 .vscode/
