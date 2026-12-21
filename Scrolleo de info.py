@@ -82,8 +82,9 @@ def normalizar_texto(texto: str) -> str:
     return t.lower().strip()
 
 
-
-#CLASIFICACIÓN AUTOMÁTICA POR CATEGORÍA
+# ==========================================================
+# CLASIFICACIÓN AUTOMÁTICA POR CATEGORÍA
+# ==========================================================
 CATEGORIAS_REGLAS = [
     ("Empleo", [
         "empleo", "empleos", "trabajo", "vacante", "vacantes", "contratando",
@@ -259,8 +260,9 @@ def guardar_cuentas(cuentas):
         pass
 
 
-
-#NORMALIZACIÓN, FILTRO DE BASURA Y TELÉFONOS
+# ==========================================================
+# NORMALIZACIÓN, FILTRO DE BASURA Y TELÉFONOS
+# ==========================================================
 CONTEXTO_CONTACTO_PALABRAS = (
     "whats", "whatsapp", "wsp", "wa.me", "telefono", "teléfono", "tel", "cel",
     "celular", "llama", "llamar", "pedido", "pedidos", "informes", "información",
@@ -509,8 +511,9 @@ def validar_link_whatsapp(url: str, proxy: str = ""):
         return ("⚠️ No verificado", str(e)[:60])
 
 
-
-#IA OPCIONAL PARA PERSONALIZAR MENSAJES
+# ==========================================================
+# IA OPCIONAL PARA PERSONALIZAR MENSAJES
+# ==========================================================
 def extraer_resumen_contexto(contexto: str, categoria: str) -> str:
     if not contexto:
         return categoria
@@ -557,7 +560,9 @@ def generar_mensaje_ia(contexto: str, categoria: str, plantilla_base: str, api_k
     return plantilla_base or "Hola, vi tu publicación en Facebook y me interesa más información."
 
 
-#EVIDENCIAS
+# ==========================================================
+# EVIDENCIAS
+# ==========================================================
 def guardar_evidencia_imagen(pil_img: Image.Image, prefijo="img") -> str:
     try:
         os.makedirs(EVIDENCIAS_DIR, exist_ok=True)
@@ -584,8 +589,9 @@ def guardar_evidencia_png(png_bytes: bytes, prefijo="post") -> str:
         return ""
 
 
-#BASE DE DATOS, MÉTRICAS Y EXPORTACIÓN
-
+# ==========================================================
+# BASE DE DATOS, MÉTRICAS Y EXPORTACIÓN
+# ==========================================================
 class Storage:
     def __init__(self):
         os.makedirs(RESULTS_DIR, exist_ok=True)
@@ -1016,8 +1022,9 @@ class Storage:
                 pass
 
 
-
-#FUNCIONES AUXILIARES
+# ==========================================================
+# FUNCIONES AUXILIARES
+# ==========================================================
 def es_url_grupo_valida(href: str) -> bool:
     if not href:
         return False
@@ -1106,7 +1113,7 @@ def abrir_archivo_evidencia(path: str):
 def puerto_abierto(host="127.0.0.1", port=9222) -> bool:
     try:
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-            s.settimeout(0.6)
+            s.settimeout(0.5)
             return s.connect_ex((host, port)) == 0
     except Exception:
         return False
@@ -1124,7 +1131,9 @@ def encontrar_edge_exe():
     return ""
 
 
-#SCRAPER DE FACEBOOK UNA INSTANCIA POR CUENTA/HILO
+# ==========================================================
+# SCRAPER DE FACEBOOK (UNA INSTANCIA POR CUENTA/HILO)
+# ==========================================================
 class FacebookScraper:
     def __init__(self, account_id, account_name, log_cb, result_cb, status_cb, alert_cb,
                  stop_event, pause_event, storage, debug_address="127.0.0.1:9222",
@@ -1878,8 +1887,9 @@ class FacebookScraper:
             self.on_status("❌ Error.")
 
 
-
-#PANEL DE DASHBOARD DE MÉTRICAS
+# ==========================================================
+# PANEL DE DASHBOARD DE MÉTRICAS
+# ==========================================================
 class DashboardPanel(ctk.CTkScrollableFrame):
     def __init__(self, master, app):
         super().__init__(master, label_text="📊 Dashboard de Métricas y Rendimiento")
@@ -2079,16 +2089,19 @@ class DashboardPanel(ctk.CTkScrollableFrame):
             self.tree_grupos.insert("", "end", values=(grupo, cuenta or "", miembros or "", total, activos, expirados, tasa))
 
 
-
-#PESTAÑA DE CUENTA CON LA EDICIÓN EN VIVO)
+# ==========================================================
+# PESTAÑA DE CUENTA (CON EDICIÓN EN VIVO, PUERTO Y ELIMINAR)
+# ==========================================================
 class AccountPanel(ctk.CTkFrame):
-    def __init__(self, master, app, account_data):
+    def __init__(self, master, app, account_data, es_nueva=False):
         super().__init__(master)
         self.app = app
         self.account = account_data
         self.account_id = account_data["id"]
+        self.es_nueva = es_nueva
         self.hallazgos_mem = []
         self._editando = False
+        self._ultimo_estado_puerto = None
 
         self.grid_columnconfigure(0, weight=0)
         self.grid_columnconfigure(1, weight=1)
@@ -2106,17 +2119,20 @@ class AccountPanel(ctk.CTkFrame):
         ctk.CTkLabel(left, text="Palabras clave (una por línea)", font=ctk.CTkFont(weight="bold")).pack(anchor="w", padx=6, pady=(4, 2))
         self.txt_keywords = ctk.CTkTextbox(left, height=100)
         self.txt_keywords.pack(fill="x", padx=6, pady=(0, 4))
-        self.txt_keywords.insert("1.0", "\n".join(self.account.get("keywords", [])))
+        if not es_nueva and self.account.get("keywords"):
+            self.txt_keywords.insert("1.0", "\n".join(self.account.get("keywords", [])))
 
         ctk.CTkLabel(left, text="Ciudades / Estados (uno por línea)", font=ctk.CTkFont(weight="bold")).pack(anchor="w", padx=6, pady=(4, 2))
         self.txt_locations = ctk.CTkTextbox(left, height=70)
         self.txt_locations.pack(fill="x", padx=6, pady=(0, 4))
-        self.txt_locations.insert("1.0", "\n".join(self.account.get("locations", [])))
+        if not es_nueva and self.account.get("locations"):
+            self.txt_locations.insert("1.0", "\n".join(self.account.get("locations", [])))
 
         ctk.CTkLabel(left, text="Término dentro del grupo", font=ctk.CTkFont(weight="bold")).pack(anchor="w", padx=6, pady=(4, 2))
-        self.ent_termino = ctk.CTkEntry(left)
+        self.ent_termino = ctk.CTkEntry(left, placeholder_text="WhatsApp")
         self.ent_termino.pack(fill="x", padx=6, pady=(0, 4))
-        self.ent_termino.insert(0, self.account.get("termino", "WhatsApp"))
+        if not es_nueva:
+            self.ent_termino.insert(0, self.account.get("termino", "WhatsApp"))
 
         frame_lim = ctk.CTkFrame(left)
         frame_lim.pack(fill="x", padx=6, pady=4)
@@ -2140,10 +2156,20 @@ class AccountPanel(ctk.CTkFrame):
         self.ent_ocr.grid(row=3, column=1, padx=4, pady=2)
         self.ent_ocr.insert(0, str(self.account.get("max_ocr", 10)))
 
-        ctk.CTkLabel(left, text="Puerto depuración Edge (esta cuenta)", font=ctk.CTkFont(weight="bold")).pack(anchor="w", padx=6, pady=(4, 2))
+        ctk.CTkLabel(left, text="Puerto depuración Edge (esta cuenta)", font=ctk.CTkFont(weight="bold")).pack(anchor="w", padx=6, pady=(6, 2))
         self.ent_port = ctk.CTkEntry(left)
         self.ent_port.pack(fill="x", padx=6, pady=(0, 2))
-        self.ent_port.insert(0, str(self.account.get("port", 9222)))
+        self.ent_port.insert(0, str(self.account.get("port", 9225)))
+
+        self.lbl_port_status = ctk.CTkLabel(
+            left,
+            text="⚪ Verificando puerto...",
+            font=ctk.CTkFont(size=11),
+            text_color="#f59e0b",
+            wraplength=290,
+            justify="left"
+        )
+        self.lbl_port_status.pack(anchor="w", padx=6, pady=(0, 4))
 
         ctk.CTkLabel(left, text="Proxy opcional (ej. http://ip:puerto)", font=ctk.CTkFont(weight="bold")).pack(anchor="w", padx=6, pady=(4, 2))
         self.ent_proxy = ctk.CTkEntry(left, placeholder_text="http://user:pass@ip:port")
@@ -2153,7 +2179,7 @@ class AccountPanel(ctk.CTkFrame):
 
         self.lbl_profile = ctk.CTkLabel(
             left,
-            text=f"Perfil: {self.account.get('profile_dir', 'EdgeProfile')}",
+            text=f"Perfil: {self.account.get('profile_dir', f'EdgeProfile_{self.account_id}')}",
             font=ctk.CTkFont(size=11),
             wraplength=290,
             justify="left"
@@ -2190,7 +2216,14 @@ class AccountPanel(ctk.CTkFrame):
         )
         self.btn_detener.pack(fill="x", padx=6, pady=2)
 
-        self.lbl_status = ctk.CTkLabel(left, text="Listo.", wraplength=290, justify="left")
+        self.btn_eliminar = ctk.CTkButton(
+            left, text="🗑️ Eliminar esta cuenta",
+            fg_color="#7f1d1d", hover_color="#991b1b",
+            command=self.eliminar_cuenta
+        )
+        self.btn_eliminar.pack(fill="x", padx=6, pady=(8, 2))
+
+        self.lbl_status = ctk.CTkLabel(left, text="Cuenta nueva (sin registros)." if es_nueva else "Listo.", wraplength=290, justify="left")
         self.lbl_status.pack(anchor="w", padx=6, pady=(4, 8))
 
         right = ctk.CTkFrame(self)
@@ -2267,17 +2300,65 @@ class AccountPanel(ctk.CTkFrame):
         self.txt_log.pack(fill="both", expand=True, padx=6, pady=(0, 6))
         self.txt_log.configure(state="disabled")
 
-        #Bindings para edición en vivo
+        if es_nueva:
+            self.log("🆕 Cuenta nueva creada. No hay registros previos.")
+            self.log("👉 Configura el puerto (ej. 9225) y el proxy si lo necesitas; luego abre Edge para iniciar sesión.")
+        else:
+            self.cargar_historial(silencioso=True)
+
         self.ent_nombre.bind("<KeyRelease>", self._al_editar_campos)
         self.ent_nombre.bind("<FocusOut>", self._al_editar_campos)
         self.txt_keywords.bind("<KeyRelease>", self._al_editar_campos)
         self.txt_locations.bind("<KeyRelease>", self._al_editar_campos)
         self.ent_termino.bind("<KeyRelease>", self._al_editar_campos)
-        for ent in (self.ent_scrolls, self.ent_posts, self.ent_grupos, self.ent_ocr, self.ent_port, self.ent_proxy):
+        self.ent_proxy.bind("<KeyRelease>", self._al_editar_campos)
+        self.ent_proxy.bind("<FocusOut>", self._al_editar_campos)
+        for ent in (self.ent_scrolls, self.ent_posts, self.ent_grupos, self.ent_ocr):
             ent.bind("<KeyRelease>", self._al_editar_campos)
             ent.bind("<FocusOut>", self._al_editar_campos)
 
-        self.cargar_historial(silencioso=True)
+        self.ent_port.bind("<KeyRelease>", self._al_cambiar_puerto)
+        self.ent_port.bind("<FocusOut>", self._al_cambiar_puerto)
+
+        self.verificar_estado_puerto()
+
+    def _al_cambiar_puerto(self, event=None):
+        self._al_editar_campos()
+        self.verificar_estado_puerto()
+
+    def verificar_estado_puerto(self, forzar=False):
+        port_str = self.ent_port.get().strip()
+        try:
+            port = int(port_str)
+            if not (1024 <= port <= 65535):
+                raise ValueError()
+        except ValueError:
+            if forzar or self._ultimo_estado_puerto != "invalid":
+                self._ultimo_estado_puerto = "invalid"
+                self.lbl_port_status.configure(text="⚠️ Puerto inválido (usa ej. 9225)", text_color="#ef4444")
+            return
+
+        activo = puerto_abierto("127.0.0.1", port)
+        estado = f"{port}_{activo}"
+        if not forzar and self._ultimo_estado_puerto == estado:
+            return
+        self._ultimo_estado_puerto = estado
+
+        hilo_activo = False
+        th = self.app.threads.get(self.account_id)
+        if th and th.is_alive():
+            hilo_activo = True
+
+        if activo:
+            self.lbl_port_status.configure(text=f"🟢 Puerto {port} activo (Edge detectado)", text_color="#22c55e")
+            self.btn_edge.configure(text=f"🟢 Edge detectado en puerto {port}", fg_color="#0d9488", hover_color="#0f766e")
+            if not hilo_activo:
+                self.btn_iniciar.configure(state="normal")
+        else:
+            self.lbl_port_status.configure(text=f"⚪ Puerto {port} libre (listo para abrir Edge)", text_color="#f59e0b")
+            self.btn_edge.configure(text=f"🚀 Abrir Edge de esta cuenta (Puerto {port})", fg_color="#2563eb", hover_color="#1d4ed8")
+            if not hilo_activo:
+                self.btn_iniciar.configure(state="disabled" if self.es_nueva else "normal")
 
     def _al_editar_campos(self, event=None):
         if self._editando:
@@ -2321,10 +2402,10 @@ class AccountPanel(ctk.CTkFrame):
         termino = self.ent_termino.get().strip() or "WhatsApp"
         proxy = self.ent_proxy.get().strip()
         try:
-            max_scrolls = int(self.ent_scrolls.get())
-            max_posts = int(self.ent_posts.get())
-            max_grupos = int(self.ent_grupos.get())
-            max_ocr = int(self.ent_ocr.get())
+            max_scrolls = int(self.ent_scrolls.get() or 5)
+            max_posts = int(self.ent_posts.get() or 30)
+            max_grupos = int(self.ent_grupos.get() or 3)
+            max_ocr = int(self.ent_ocr.get() or 10)
             port = int(self.ent_port.get())
         except ValueError:
             raise ValueError("Los límites y el puerto deben ser números enteros.")
@@ -2356,6 +2437,7 @@ class AccountPanel(ctk.CTkFrame):
         port = data["port"]
         if puerto_abierto("127.0.0.1", port):
             self.log(f"✅ Edge ya está escuchando en el puerto {port}.")
+            self.verificar_estado_puerto(forzar=True)
             return
         profile_dir = os.path.join(BASE_DIR, data.get("profile_dir", f"EdgeProfile_{self.account_id}"))
         os.makedirs(profile_dir, exist_ok=True)
@@ -2369,17 +2451,21 @@ class AccountPanel(ctk.CTkFrame):
         cmd.append("https://es-la.facebook.com")
 
         self.log(f"🚀 Lanzando Edge (puerto {port}, perfil {profile_dir}, proxy: {data.get('proxy') or 'sin proxy'})...")
+        self.lbl_port_status.configure(text=f"⏳ Abriendo Edge en puerto {port}...", text_color="#93c5fd")
         try:
             subprocess.Popen(cmd)
         except Exception as e:
             self.log(f"❌ Error lanzando Edge: {e}")
             return
-        for _ in range(20):
+        for _ in range(25):
             if puerto_abierto("127.0.0.1", port):
                 self.log(f"✅ Edge listo en 127.0.0.1:{port}. Inicia sesión en esa ventana.")
+                self.verificar_estado_puerto(forzar=True)
+                self.lbl_status.configure(text="🟢 Edge listo para conectar.", text_color="#22c55e")
                 return
             time.sleep(0.5)
         self.log(f"⚠️ Edge lanzado, pero el puerto {port} aún no responde.")
+        self.verificar_estado_puerto(forzar=True)
 
     def iniciar_cuenta(self):
         self.app.iniciar_una_cuenta(self)
@@ -2389,6 +2475,9 @@ class AccountPanel(ctk.CTkFrame):
 
     def detener_cuenta(self):
         self.app.detener_cuenta(self)
+
+    def eliminar_cuenta(self):
+        self.app.eliminar_cuenta(self)
 
     def log(self, msg):
         self.txt_log.configure(state="normal")
@@ -2459,12 +2548,13 @@ class AccountPanel(ctk.CTkFrame):
         )
 
 
-
-#INTERFAZ PRINCIPAL MULTICUENTA
+# ==========================================================
+# INTERFAZ PRINCIPAL MULTICUENTA
+# ==========================================================
 class App(ctk.CTk):
     def __init__(self):
         super().__init__()
-        self.title("Scrolleo de Info MULTICUENTA - Dashboard, Programador y Proxy")
+        self.title("Scrolleo de Info MULTICUENTA - Dashboard, Programador, Proxy y Gestión de Cuentas")
         self.geometry("1480x940")
         self.minsize(1280, 840)
 
@@ -2486,7 +2576,7 @@ class App(ctk.CTk):
         self.leads_mem = []
         self.hallazgos_global = []
 
-        #Scheduler state
+        # Scheduler state
         self.scheduler_active = False
         self.scheduler_next_ts = None
         self.scheduler_mode = "hours"
@@ -2497,6 +2587,7 @@ class App(ctk.CTk):
         self.scheduler_waiting_finish = False
         self.scheduler_target_cids = []
         self._scheduler_stop = threading.Event()
+        self._last_port_poll = 0.0
 
         self._construir_ui()
         self.after(150, self._procesar_colas)
@@ -2549,6 +2640,12 @@ class App(ctk.CTk):
         ).pack(side="left", padx=4, pady=4)
 
         ctk.CTkButton(
+            top, text="➕ Añadir Cuenta",
+            fg_color="#2563eb", hover_color="#1d4ed8",
+            command=self.agregar_nueva_cuenta
+        ).pack(side="left", padx=6, pady=4)
+
+        ctk.CTkButton(
             top, text="❌ Cerrar Programa",
             fg_color="#991b1b", hover_color="#7f1d1d",
             command=self._on_close
@@ -2565,23 +2662,176 @@ class App(ctk.CTk):
         self._construir_tab_global(tab_global)
 
         for cuenta in self.cuentas:
-            nombre_tab = f"👤 {cuenta.get('nombre', cuenta['id'])}"
-            tab = self.tabview.add(nombre_tab)
-            panel = AccountPanel(tab, self, cuenta)
-            panel.tab_title = nombre_tab
-            panel.pack(fill="both", expand=True)
-            self.account_panels[cuenta["id"]] = panel
+            self._crear_panel_cuenta(cuenta, es_nueva=False)
 
-            self.stop_events[cuenta["id"]] = threading.Event()
-            self.pause_events[cuenta["id"]] = threading.Event()
+        self.btn_plus_tab = None
+        try:
+            seg_btn = getattr(self.tabview, "_segmented_button", None)
+            if seg_btn is not None:
+                self.btn_plus_tab = ctk.CTkButton(
+                    seg_btn,
+                    text="➕",
+                    width=34,
+                    height=26,
+                    fg_color="#1f6f43",
+                    hover_color="#175432",
+                    command=self.agregar_nueva_cuenta
+                )
+                self._reposicionar_boton_mas()
+        except Exception:
+            pass
 
         tab_leads = self.tabview.add("⭐ Leads Únicos (Todas)")
         self._construir_tab_leads(tab_leads)
+        self._reposicionar_boton_mas()
 
         self.cargar_leads_unicos()
 
         if not OCR_OK:
             messagebox.showwarning("OCR no detectado", "Instala rapidocr-onnxruntime, pillow y numpy para el OCR.")
+
+    def _reposicionar_boton_mas(self):
+        if getattr(self, "btn_plus_tab", None) is not None:
+            try:
+                self.btn_plus_tab.pack_forget()
+                self.btn_plus_tab.pack(side="right", padx=(6, 2), pady=3)
+            except Exception:
+                pass
+
+    def _crear_panel_cuenta(self, cuenta, es_nueva=False):
+        nombre_tab = f"👤 {cuenta.get('nombre', cuenta['id'])}"
+        tab = self.tabview.add(nombre_tab)
+        panel = AccountPanel(tab, self, cuenta, es_nueva=es_nueva)
+        panel.tab_title = nombre_tab
+        panel.pack(fill="both", expand=True)
+        self.account_panels[cuenta["id"]] = panel
+
+        self.stop_events[cuenta["id"]] = threading.Event()
+        self.pause_events[cuenta["id"]] = threading.Event()
+        return panel, nombre_tab
+
+    def agregar_nueva_cuenta(self):
+        nums = []
+        for cid in self.account_panels.keys():
+            m = re.search(r'(\d+)$', cid)
+            if m:
+                nums.append(int(m.group(1)))
+        siguiente_num = (max(nums) if nums else 0) + 1
+        nuevo_id = f"cuenta_{siguiente_num}"
+
+        puertos = []
+        for p in self.account_panels.values():
+            try:
+                puertos.append(int(p.ent_port.get()))
+            except Exception:
+                pass
+        siguiente_puerto = (max(puertos) if puertos else 9224) + 1
+        while puerto_abierto("127.0.0.1", siguiente_puerto):
+            siguiente_puerto += 1
+
+        nombre_base = f"Cuenta {siguiente_num}"
+        nueva_cuenta = {
+            "id": nuevo_id,
+            "nombre": nombre_base,
+            "port": siguiente_puerto,
+            "profile_dir": f"EdgeProfile_Cuenta{siguiente_num}",
+            "proxy": "",
+            "keywords": [],
+            "locations": [],
+            "termino": "",
+            "max_scrolls": 5,
+            "max_posts": 30,
+            "max_grupos": 3,
+            "max_ocr": 10,
+            "enabled": True,
+        }
+        self.cuentas.append(nueva_cuenta)
+
+        panel, nombre_tab = self._crear_panel_cuenta(nueva_cuenta, es_nueva=True)
+        self._reposicionar_boton_mas()
+        self.guardar_cuentas_en_vivo()
+        self.actualizar_opciones_scheduler()
+
+        try:
+            self.tabview.set(nombre_tab)
+        except Exception:
+            pass
+        self._log_global(f"🆕 Cuenta agregada: {nombre_base} (Puerto {siguiente_puerto} listo para abrir Edge)")
+        panel.verificar_estado_puerto(forzar=True)
+
+    def eliminar_cuenta(self, panel: AccountPanel):
+        cid = panel.account_id
+        nombre = panel.ent_nombre.get().strip() or panel.account.get("nombre", cid)
+        profile_dir_name = panel.account.get("profile_dir", f"EdgeProfile_{cid}")
+        profile_dir = os.path.join(BASE_DIR, profile_dir_name)
+
+        if not messagebox.askyesno(
+            "Eliminar cuenta",
+            f"¿Eliminar la cuenta '{nombre}' del programa?\n\n"
+            f"Se borrará su pestaña y su configuración de cuentas.json.\n"
+            f"Los registros históricos en la base de datos no se borran automáticamente."
+        ):
+            return
+
+        borrar_perfil = messagebox.askyesno(
+            "¿Eliminar perfil de Edge?",
+            f"¿Deseas eliminar también la carpeta del perfil de Edge ({profile_dir_name})?\n\n"
+            f"• Sí = borra la sesión de Facebook de esta cuenta.\n"
+            f"• No = conserva la carpeta por si deseas reutilizarla."
+        )
+
+        # 1. Detener hilo si está activo
+        th = self.threads.get(cid)
+        if th and th.is_alive():
+            self.stop_events.setdefault(cid, threading.Event()).set()
+            self.pause_events.setdefault(cid, threading.Event()).clear()
+            try:
+                th.join(timeout=2.5)
+            except Exception:
+                pass
+
+        # 2. Eliminar pestaña de la interfaz
+        tab_title = getattr(panel, "tab_title", f"👤 {nombre}")
+        try:
+            self.tabview.delete(tab_title)
+        except Exception:
+            pass
+
+        # 3. Limpiar referencias
+        self.account_panels.pop(cid, None)
+        self.stop_events.pop(cid, None)
+        self.pause_events.pop(cid, None)
+        self.threads.pop(cid, None)
+        self.scrapers.pop(cid, None)
+        self.cuentas = [c for c in self.cuentas if c.get("id") != cid]
+
+        # 4. Reposicionar botón +
+        self._reposicionar_boton_mas()
+
+        # 5. Guardar configuración y actualizar UI
+        self.guardar_cuentas_en_vivo()
+        self.actualizar_opciones_scheduler()
+        if self.scheduler_target == nombre:
+            self.scheduler_target = "Todas las cuentas"
+            if hasattr(self, "cmb_sched_target"):
+                self.cmb_sched_target.set("Todas las cuentas")
+
+        try:
+            self.tabview.set("📊 Dashboard")
+        except Exception:
+            pass
+
+        self.cargar_leads_unicos()
+        self.dashboard_panel.actualizar()
+        self._log_global(f"🗑️ Cuenta eliminada: {nombre}")
+
+        # 6. Eliminar carpeta de perfil si lo pidió
+        if borrar_perfil and os.path.exists(profile_dir):
+            try:
+                shutil.rmtree(profile_dir, ignore_errors=True)
+                self._log_global(f"🧹 Perfil eliminado: {profile_dir_name}")
+            except Exception as e:
+                self._log_global(f"⚠️ No se pudo eliminar perfil {profile_dir_name}: {e}")
 
     def _construir_tab_global(self, parent):
         parent.grid_columnconfigure(0, weight=1)
@@ -2590,7 +2840,6 @@ class App(ctk.CTk):
         frame = ctk.CTkScrollableFrame(parent, label_text="Configuración Global, Plantillas, IA y Programador")
         frame.grid(row=0, column=0, sticky="nsew", padx=8, pady=8)
 
-        #Programador
         ctk.CTkLabel(frame, text="⏰ Programador automático de rondas", font=ctk.CTkFont(size=14, weight="bold")).pack(anchor="w", padx=8, pady=(8, 4))
         f_sched = ctk.CTkFrame(frame)
         f_sched.pack(fill="x", padx=8, pady=4)
@@ -2633,7 +2882,6 @@ class App(ctk.CTk):
 
         self._cambiar_modo_scheduler("Cada X horas")
 
-        #Plantillas WhatsApp
         ctk.CTkLabel(frame, text="💬 Plantilla por categoría", font=ctk.CTkFont(size=14, weight="bold")).pack(anchor="w", padx=8, pady=(14, 2))
         self.cmb_plantilla = ctk.CTkComboBox(
             frame,
@@ -2650,7 +2898,6 @@ class App(ctk.CTk):
 
         ctk.CTkButton(frame, text="💾 Guardar plantilla", command=self._guardar_plantilla, width=180).pack(anchor="w", padx=8, pady=4)
 
-        #IA opcional
         ctk.CTkLabel(frame, text="✨ Personalización de mensajes con IA (opcional)", font=ctk.CTkFont(size=14, weight="bold")).pack(anchor="w", padx=8, pady=(14, 2))
         self.chk_ia = ctk.CTkCheckBox(frame, text="Usar personalización inteligente / IA al abrir WhatsApp")
         if self.config_data.get("usar_ia_mensaje", True):
@@ -2663,7 +2910,6 @@ class App(ctk.CTk):
         if self.config_data.get("ia_api_key"):
             self.ent_ia_key.insert(0, self.config_data["ia_api_key"])
 
-        #Anti-bloqueo
         ctk.CTkLabel(frame, text="🛡️ Anti-bloqueo global", font=ctk.CTkFont(size=14, weight="bold")).pack(anchor="w", padx=8, pady=(14, 2))
         f_anti = ctk.CTkFrame(frame)
         f_anti.pack(fill="x", padx=8, pady=4)
@@ -2751,9 +2997,8 @@ class App(ctk.CTk):
         scroll_u.grid(row=2, column=1, sticky="ns")
         self.tree_unicos.bind("<Double-1>", lambda e: self._abrir_link_tree(self.tree_unicos))
 
-    #Edición en vivo de cuentas
+    # ---------- Edición en vivo de cuentas ----------
     def cambiar_nombre_cuenta_en_vivo(self, panel: AccountPanel, old_name: str, new_name: str):
-        # 1. Renombrar pestaña
         old_tab_title = getattr(panel, "tab_title", f"👤 {old_name}")
         new_tab_title = f"👤 {new_name}"
         try:
@@ -2786,29 +3031,24 @@ class App(ctk.CTk):
         except Exception:
             pass
 
-        #2. Actualizar encabezados visuales del panel
         try:
             panel.left_frame.configure(label_text=f"Configuración: {new_name}")
             panel.lbl_log_titulo.configure(text=f"Registro en vivo - {new_name}")
         except Exception:
             pass
 
-        #3. Actualizar combobox del Programador
         self.actualizar_opciones_scheduler()
 
-        #4. Migrar registros en SQLite
         if old_name and new_name and old_name != new_name:
             try:
                 self.storage.renombrar_cuenta(old_name, new_name)
             except Exception:
                 pass
 
-        #5. Actualizar scraper activo si está corriendo
         scraper = self.scrapers.get(panel.account_id)
         if scraper is not None:
             scraper.account_name = new_name
 
-        #6. Refrescar historial y vistas
         panel.cargar_historial(silencioso=True)
         self.cargar_leads_unicos()
         self.dashboard_panel.actualizar()
@@ -2829,7 +3069,7 @@ class App(ctk.CTk):
     def guardar_cuentas_en_vivo(self):
         guardar_cuentas([p.account for p in self.account_panels.values()])
 
-    #Programador
+    # ---------- Programador ----------
     def _cambiar_modo_scheduler(self, modo):
         if modo == "Cada X minutos":
             self.lbl_sched_val.configure(text="Valor (minutos, ej. 10 o 20):")
@@ -3007,7 +3247,7 @@ class App(ctk.CTk):
             self._log_global("⚠️ No se pudo iniciar ninguna cuenta en la ronda programada (¿Edge no está abierto?). Reintentando en 1 min.")
             self.scheduler_next_ts = time.time() + 60
 
-    #Plantillas
+    # ---------- Plantillas ----------
     def _cambiar_plantilla(self, cat):
         texto = self.config_data["plantillas"].get(cat, "")
         self.txt_plantilla.delete("1.0", "end")
@@ -3021,7 +3261,7 @@ class App(ctk.CTk):
         self.cmb_plantilla.configure(values=list(self.config_data["plantillas"].keys()))
         self._log_global(f"💾 Plantilla guardada para: {cat}")
 
-    #Validación de cruces de palabras
+    # ---------- Validación de cruces de palabras ----------
     def _validar_cruces_palabras(self, cuentas_datos):
         mapa = {}
         for c in cuentas_datos:
@@ -3043,7 +3283,7 @@ class App(ctk.CTk):
         guardar_cuentas(resultado)
         return resultado
 
-    #Iniciar,Pausar,Detener
+    # ---------- Iniciar / Pausar / Detener ----------
     def iniciar_una_cuenta(self, panel):
         datos = self._obtener_todas_las_cuentas_ui()
         if datos is None:
@@ -3126,6 +3366,7 @@ class App(ctk.CTk):
 
         if not puerto_abierto("127.0.0.1", port):
             panel.log(f"⚠️ Edge no está escuchando en el puerto {port}. Usa '🚀 Abrir Edge de esta cuenta' primero.")
+            panel.verificar_estado_puerto(forzar=True)
             return False
 
         panel.btn_iniciar.configure(state="disabled")
@@ -3207,7 +3448,7 @@ class App(ctk.CTk):
             self.pause_events.setdefault(cid, threading.Event()).clear()
             panel.log("⏹️ Deteniendo (global)...")
 
-    #Limpieza y exportación
+    # ---------- Limpieza y exportación ----------
     def limpiar_visitados(self):
         try:
             self.storage.limpiar_visitados()
@@ -3250,7 +3491,7 @@ class App(ctk.CTk):
 
         threading.Thread(target=worker, daemon=True).start()
 
-    #Tablas / Filtros
+    # ---------- Tablas / Filtros ----------
     def cargar_leads_unicos(self):
         try:
             self.leads_mem = self.storage.obtener_leads_unicos()
@@ -3284,7 +3525,7 @@ class App(ctk.CTk):
                 )
             )
 
-    #Acciones sobre filas
+    # ---------- Acciones sobre filas ----------
     def _vals_de_fila(self, tree):
         item = tree.focus()
         if not item:
@@ -3370,7 +3611,7 @@ class App(ctk.CTk):
             self.clipboard_append(link)
             messagebox.showinfo("Copiado", "Link copiado al portapapeles.")
 
-    #Colas y logs
+    # ---------- Colas y logs ----------
     def _log_global(self, msg):
         if hasattr(self, "lbl_global_status"):
             self.lbl_global_status.configure(text=msg)
@@ -3439,6 +3680,12 @@ class App(ctk.CTk):
                     panel.btn_detener.configure(state="disabled")
                     panel.cargar_historial(silencioso=True)
                     self.cargar_leads_unicos()
+
+        ahora = time.time()
+        if ahora - self._last_port_poll >= 1.2:
+            self._last_port_poll = ahora
+            for panel in self.account_panels.values():
+                panel.verificar_estado_puerto()
 
     def _on_close(self):
         self.scheduler_active = False
